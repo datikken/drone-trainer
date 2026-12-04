@@ -389,7 +389,11 @@ private fun DatasetOverviewCard(stats: DatasetStats, scanning: Boolean) {
                 StatTile("Val", formatCount(stats.valCount), StatusTone.NEUTRAL)
                 StatTile("Drone", formatCount(stats.positiveCount), StatusTone.SUCCESS)
                 StatTile("Background", formatCount(stats.negativeCount), StatusTone.NEUTRAL)
-                StatTile("Unlabeled", formatCount(stats.unlabeledCount), StatusTone.WARNING)
+                StatTile(
+                    "Unlabeled",
+                    formatCount(stats.unlabeledCount),
+                    if (stats.unlabeledCount > 0) StatusTone.WARNING else StatusTone.NEUTRAL
+                )
                 StatTile("Boxes", formatCount(stats.totalBoxes), StatusTone.NEUTRAL)
             }
         }

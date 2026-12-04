@@ -129,7 +129,6 @@ fun main() = application {
             )
         }
     }
-    println("DRONE_WINDOW density=${density.density} saved=${savedSize?.joinToString()} initial=$initialSize")
     val windowState = rememberWindowState(
         size = initialSize,
         position = WindowPosition(Alignment.Center)
