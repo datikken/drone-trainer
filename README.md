@@ -29,7 +29,7 @@ entry at `~/.local/share/applications/drone-trainer.desktop` and a `drone-traine
 symlink in `~/.local/bin` (on your `$PATH`).
 
 > The installed app still reads/writes the project data directory
-> `/home/kintoki/Documents/drone-trainer/` (dataset, models, scripts, venv).
+> `/home/kintoki/Documents/drone-trainer/` (warehouse, dataset, models, scripts, venv).
 
 ### Rebuilding / reinstalling the launcher after code changes
 
@@ -41,6 +41,48 @@ rm -rf ~/.local/share/drone-trainer
 cp -r build/compose/binaries/main/app/drone-trainer ~/.local/share/drone-trainer
 ln -sfn ~/.local/share/drone-trainer/bin/drone-trainer ~/.local/bin/drone-trainer
 ```
+
+### Fresh machine install / repair
+
+`install.sh` provisions everything the pipeline needs, and is safe to re-run:
+
+```bash
+cd /home/kintoki/Documents/drone-trainer
+./install.sh
+```
+
+It performs these steps and prints a summary at the end:
+
+1. creates `.venv-ultralytics` with Python 3.12 via `uv` (installs `uv` user-locally
+   if it is missing);
+2. installs **CUDA 12.8 PyTorch** (Blackwell / RTX 50-series) with
+   Ultralytics, OpenCV and the ONNX export tooling — use `--cpu` for a machine
+   without an NVIDIA GPU;
+3. verifies CUDA, camera devices, OpenCV video decoding and the OpenCV window
+   libraries, then pre-downloads the six base YOLO checkpoints the app offers;
+4. downloads a JDK 21 and Gradle into `.gradle-dist` only when they are missing;
+5. rebuilds the Compose bundle and reinstalls the `~/.local/share/drone-trainer`
+   launcher, the `drone-trainer` symlink and the desktop entry.
+
+Useful flags:
+
+| Flag | Effect |
+|---|---|
+| `--skip-app` | Python environment only |
+| `--skip-python` | rebuild/reinstall the app only |
+| `--skip-weights` | do not pre-download checkpoints |
+| `--no-launcher` | build the bundle but keep the existing launcher |
+| `--force` | recreate the venv and reinstall PyTorch |
+| `--reinstall-torch` | reinstall just PyTorch (fix a broken CUDA build) |
+
+`TORCH_INDEX_URL` overrides the wheel index. A full log is written to
+`install.log`.
+
+**Darknet is optional** and not installed by `install.sh`: the yolov3-tiny engine
+expects your existing build at `/home/kintoki/Documents/darknet`. The default
+Ultralytics models need only the Python environment. **Test image…** and
+**Validate** also need a trained checkpoint at `runs/<model>/weights/best.pt`, so
+press **Re-train** once before testing.
 
 ---
 
@@ -62,15 +104,16 @@ clipping when the window gets narrow.
 
 ### Window chrome
 
-1. **Top bar** — drone mark + title, **dataset manager** button, light/dark toggle.
+1. **Top bar** — drone mark + title, **warehouse** button, **dataset manager** button, light/dark toggle.
 2. **Status strip** — the current run state, the selected model/backend, and a
    **Stop** button while a process is running. A thin progress line appears
    below it during a run.
 3. **Cards**:
    - **Model & training** — model dropdown and **Re-train** (regenerates the split,
      trains, writes fresh weights).
-   - **Dataset** — drop zone / **Browse files…**, live image & label counters,
-     an “awaiting label” counter, and **Manage dataset**.
+   - **Dataset** — the active dataset name, drop zone / **Browse files…** (opens
+     the in-app picker), live image & label counters, an “awaiting label”
+     counter, **Manage images** and **Warehouse** buttons.
    - **Evaluate** — **Test image…**, **Validate (mAP)**, **Realtime (webcam)** and
      the confidence-threshold slider.
    - **Export** — format picker and **Export** (Ultralytics models only).
@@ -84,12 +127,18 @@ clipping when the window gets narrow.
 
 - `Esc` — close the topmost overlay, or leave the dataset manager
 - `Ctrl+D` — switch between the workbench and the dataset manager
+- `Ctrl+Shift+D` — open the warehouse (datasets & weights)
 - `Ctrl+T` — toggle light/dark theme
 
-### Dataset manager (`Manage dataset`)
+### Dataset manager (`Manage images`)
 
-Opens as a full-window screen (not a dialog) over `dataset/images` +
-`dataset/labels`. It scans on a background thread, so the window stays responsive.
+Opens as a full-window screen (not a dialog) over the active dataset's
+`images/` + `labels/`. Its title shows the dataset name and the top-bar house
+icon opens the warehouse; the back arrow returns to the warehouse when it was
+opened from there. It scans on a background thread, so the window stays responsive.
+After a label edit it re-reads **only that one image's label** and recomputes the
+counters from the in-memory list; the full directory scan happens only when the
+manager opens, files are added, a dataset script runs, or you press Refresh.
 
 | Control | What it does |
 |---|---|
@@ -128,24 +177,133 @@ the **Unlabeled** filter is the queue of images still waiting for a decision.
 `Esc` closes the topmost overlay (or leaves the dataset manager); the scrim also
 closes most overlays. The has-drone? prompt requires a choice.
 
+### File picker
+
+**Browse files…**, **Add images…** and **Test image…** open an in-app chooser
+instead of a native dialog, so it follows the window theme and reflows with it:
+
+- breadcrumb path bar with parent / refresh buttons, plus a **Places** sidebar
+  (**Home**, **Dataset images**, **Project**, **Downloads**, **Pictures**,
+  **Videos**, **Documents**) on wide windows;
+- **Supported** / **Images** / **Videos** / **All files** filter chips and a
+  **Hidden files** toggle; the request's extensions decide which chips appear;
+- lazy list, folders first, with image thumbnails, file size and modified date.
+  A single click selects a file (or toggles it with a check mark when the action
+  allows several); a double click opens right away. Folders navigate on click;
+- save mode adds a **File name** field with the resolved target path and an
+  overwrite warning, which is how **Test image…** picks the image and then the
+  prediction destination in two steps.
+
+`Esc`, the close button, or the scrim cancels without changing anything.
+
 ### Screenshot harness (development)
 
-The UI is covered by an off-screen renderer that draws every screen at several
-window sizes and runs a fast-log stress check:
+The UI is covered by an off-screen renderer that draws every screen (including
+the warehouse, editor and file picker) at several window sizes and runs a
+fast-log stress check:
 
 ```bash
 cd app
-../.gradle-dist/gradle-8.10.2/bin/gradle screenshots
-# images -> app/build/screenshots/*.png
+../.gradle-dist/gradle-8.10.2/bin/gradle test        # label-update logic
+../.gradle-dist/gradle-8.10.2/bin/gradle screenshots # images -> app/build/screenshots/*.png
 ```
 
 ---
 
-## 3. Command-line usage (everything)
+## 3. Warehouse — datasets & produced weights
+
+Everything the app creates lives under `warehouse/` in the project root:
+
+```
+warehouse/
+├── datasets/
+│   └── <id>/
+│       ├── meta.properties      name, description, timestamps
+│       ├── images/
+│       ├── labels/
+│       ├── train.txt
+│       └── valid.txt
+├── weights/
+│   └── <model>/<timestamp>_<dataset>/
+│       ├── best.pt / *.weights
+│       └── meta.properties      model, dataset, source path, note
+├── .trash/                      deleted datasets waiting to be purged
+└── state.properties             activeDataset=<id>
+```
+
+`warehouse/` is gitignored; it holds only user data.
+
+### First launch: automatic import
+
+The first time the app starts after this change it **moves** the existing
+`dataset/images`, `dataset/labels`, `dataset/train.txt` and `dataset/valid.txt`
+into `warehouse/datasets/drone-dataset/` and recreates them as symlinks:
+
+```
+dataset/images    -> warehouse/datasets/drone-dataset/images
+dataset/labels    -> warehouse/datasets/drone-dataset/labels
+dataset/train.txt -> warehouse/datasets/drone-dataset/train.txt
+dataset/valid.txt -> warehouse/datasets/drone-dataset/valid.txt
+```
+
+The files are renamed within the project filesystem, so even a 14 GB dataset
+moves instantly (no copy). The symlinks keep every existing script —
+`cfg/obj.data`, `cfg/data.yaml`, `scripts/split_train_valid.py` — working with
+its hard-coded `dataset/...` paths. If the move is interrupted, a marker
+(`warehouse/.migration-in-progress`) lets the next start finish it.
+
+### Dataset CRUD
+
+Open **Warehouse** from the workbench top bar, the **Warehouse** button in the
+Dataset card, or with `Ctrl+Shift+D`.
+
+| Action | What it does |
+|---|---|
+| **New** | create a dataset (name + description) with empty images/labels/splits; it becomes active |
+| **Open images** | activate it if needed, then open the image manager |
+| **Activate** | mount it at `dataset/` for the next train/test run |
+| **Rename** | edit name and description; the folder id stays stable |
+| **Delete** | move it to `warehouse/.trash/` and purge it; the active dataset can't be deleted |
+| **Refresh** | rescan the library and archived weights |
+
+Exactly one dataset is active at a time. New images, labels, drops and training
+all use that dataset. Switching datasets is blocked while a training or test
+process runs, so a run can never change datasets mid-flight.
+
+### Produced weights
+
+After every **successful** training run started from the app, the produced
+weights are copied to:
+
+```
+warehouse/weights/<model>/<yyyyMMdd-HHmmss>_<dataset>/
+```
+
+with a `meta.properties` sidecar (model, dataset, creation time, source path,
+note). The Warehouse screen lists them with size/date and offers **Open folder**
+and **Delete**. Export formats are not archived; they stay next to the source
+checkpoint under `runs/<model>/weights/`.
+
+### Tests
+
+```bash
+cd app
+../.gradle-dist/gradle-8.10.2/bin/gradle test
+```
+
+The suite covers warehouse create/rename/activate/delete, first-run import,
+interrupted-migration recovery, weight archiving, and the label-update helpers.
+
+---
+
+## 4. Command-line usage (everything)
 
 All commands run from the project root: `cd /home/kintoki/Documents/drone-trainer`.
+The CLI still uses `dataset/...`; those paths are symlinks to the **active**
+warehouse dataset, so CLI and app always operate on the same data. To work on a
+different dataset, create/activate it in **Warehouse** first.
 
-### 3.1 Dataset
+### 4.1 Dataset
 
 ```bash
 # (re)bootstrap the labeled drone dataset from HuggingFace (already done once)
@@ -182,7 +340,7 @@ Images live in `dataset/images/`, labels in `dataset/labels/`. Adding an image w
 `dataset/labels/<same-name>.txt` containing one line per drone:
 `0 <x_center> <y_center> <width> <height>` (all normalized 0–1).
 
-### 3.2 Train
+### 4.2 Train
 
 ```bash
 # Darknet (yolov3-tiny) — ~2.5 h at 6000 iters; weights -> backup/yolov3-tiny-drone_final.weights
@@ -196,7 +354,7 @@ MAX_BATCHES=100 ./scripts/train.sh yolov3-tiny
 # any model id from: yolov5n yolov5s yolov8n yolov8s yolov10n yolov11n yolov11s yolov12n yolov12s
 ```
 
-### 3.3 Test
+### 4.3 Test
 
 ```bash
 # ---- Darknet ----
@@ -210,7 +368,7 @@ MAX_BATCHES=100 ./scripts/train.sh yolov3-tiny
 .venv-ultralytics/bin/python scripts/test_ultralytics.py yolov11n --stream [--cam 0] [--conf 0.25]
 ```
 
-### 3.4 Environment knobs
+### 4.4 Environment knobs
 
 | Variable | Applies to | Default | Meaning |
 |---|---|---|---|
@@ -224,7 +382,7 @@ Ultralytics equivalents are CLI flags: `--cam`, `--conf`, `--epochs`, `--imgsz`,
 
 ---
 
-## 4. Adopting a new dataset (the pipeline)
+## 5. Adopting a new dataset (the pipeline)
 
 Every dataset must end up as `dataset/images/<name>.jpg` + `dataset/labels/<name>.txt`,
 single class `0 = drone`, normalized `0 x_center y_center width height` (all 0–1). Any
@@ -272,7 +430,7 @@ per dataset to avoid filename collisions.
 
 ---
 
-## 5. Retraining properly
+## 6. Retraining properly
 
 Training **auto-refreshes the split**, so the only step is re-running train. Recommended flow:
 
@@ -308,11 +466,13 @@ Training **auto-refreshes the split**, so the only step is re-running train. Rec
 
 **What re-train does under the hood:** regenerates `train.txt` / `valid.txt`, then trains
 the selected model on the current full dataset and writes a fresh `best.pt` /
-`_final.weights`. So the loop is simply: **add images → re-train → test**.
+`_final.weights`. When started from the app, a successful run also copies those
+weights into `warehouse/weights/<model>/<timestamp>_<dataset>/`. So the loop is
+simply: **add images → re-train → test**.
 
 ---
 
-## 6. Camera selection
+## 7. Camera selection
 
 Only the built-in **ASUS FHD webcam** is present (`/dev/video0` and `/dev/video1` are
 the same physical camera). Defaults to index `0`.
@@ -330,7 +490,7 @@ pass the matching index.
 
 ---
 
-## 7. Project layout
+## 8. Project layout
 
 ```
 drone-trainer/
@@ -338,26 +498,31 @@ drone-trainer/
 │   ├── src/main/kotlin/com/dronetrainer/
 │   │   ├── Main.kt          entry point, window sizing, processes, drag-and-drop
 │   │   ├── AppState.kt      UI state, status tones, modal stack
-│   │   ├── data/            model registry, dataset scanning, image loading
+│   │   ├── data/            models, dataset access, warehouse storage/migration
 │   │   ├── ui/Theme.kt      Material 3 light/dark schemes, typography, shapes
 │   │   ├── ui/Adaptive.kt   window size classes and breakpoints
 │   │   ├── ui/Components.kt cards, status pills, drop zone, log pane
 │   │   ├── ui/WorkbenchScreen.kt
 │   │   ├── ui/DatasetScreen.kt
-│   │   └── ui/Overlays.kt   has-drone?, box editor, confirmation
-│   └── src/test/kotlin/     off-screen screenshot + stress harness
-├── dataset/{images,labels,train.txt,valid.txt}
+│   │   ├── ui/WarehouseScreen.kt  dataset/weights library and CRUD
+│   │   ├── ui/FilePicker.kt   in-app file chooser (places, filters, save mode)
+│   │   └── ui/Overlays.kt   has-drone?, box editor, dataset editor, confirmation
+│   └── src/test/kotlin/     screenshot harness + warehouse/label unit tests
+├── install.sh              one-shot installer/repair (Python env + app bundle)
+├── run-app.sh              launch the app from source
+├── warehouse/              datasets + archived weights (gitignored)
+├── dataset/                active dataset mount (symlinks into warehouse/)
 ├── cfg/{obj.names,obj.data,data.yaml,yolov3-tiny-drone.cfg}
 ├── scripts/{bootstrap_dataset,integrate_datasets,adopt_dataset,adopt_mavvid,split_train_valid,train,train_ultralytics,test,test_ultralytics}
 ├── backup/                 Darknet trained weights
 ├── runs/                   Ultralytics training runs + predictions
-├── .venv-ultralytics/      Python 3.11 venv (torch + ultralytics)
+├── .venv-ultralytics/      Python 3.12 venv (CUDA torch + ultralytics)
 └── README.md
 ```
 
 ---
 
-## 8. Notes / caveats
+## 9. Notes / caveats
 
 - **Dataset source:** bootstrapped from
   [HuggingFace `kc34251/Drone-Detection`](https://huggingface.co/datasets/kc34251/Drone-Detection)
@@ -373,6 +538,9 @@ drone-trainer/
 - **App drag-and-drop** uses an AWT `DropTarget` over the whole window instead of
   Compose's experimental `onExternalDrag`, which is unreliable on Linux/Wayland. The
   drop zone is a visual affordance and also opens the file picker.
+- **Warehouse mount:** `dataset/images`, `dataset/labels`, `dataset/train.txt` and
+  `dataset/valid.txt` are symlinks to the active warehouse dataset. Don't delete
+  `warehouse/` while the app is installed; it holds every dataset and archived weight.
 - **UI stack** is Compose Desktop 1.7.3 with Material 3 (`compose.material3`); icons
   are the core Material icon set, and the theme toggle / drone mark are drawn with
   `Canvas` so the app ships no extra icon or image assets.

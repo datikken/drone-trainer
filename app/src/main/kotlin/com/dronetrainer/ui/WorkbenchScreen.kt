@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
@@ -86,6 +87,7 @@ data class WorkbenchActions(
     val onTrain: () -> Unit = {},
     val onBrowse: () -> Unit = {},
     val onManageDataset: () -> Unit = {},
+    val onOpenWarehouse: () -> Unit = {},
     val onTestImage: () -> Unit = {},
     val onValidate: () -> Unit = {},
     val onRealtime: () -> Unit = {},
@@ -112,7 +114,8 @@ fun WorkbenchScreen(
     labelTotal: Int,
     pendingCount: Int,
     actions: WorkbenchActions,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeDatasetName: String? = null
 ) {
     BoxWithConstraints(
         modifier = modifier
@@ -144,7 +147,8 @@ fun WorkbenchScreen(
                         actions = actions,
                         widthClass = widthClass,
                         maxWidth = windowWidth,
-                        pagePadding = contentPadding
+                        pagePadding = contentPadding,
+                        activeDatasetName = activeDatasetName
                     )
                 } else {
                     SinglePaneWorkbench(
@@ -155,7 +159,8 @@ fun WorkbenchScreen(
                         actions = actions,
                         widthClass = widthClass,
                         heightClass = heightClass,
-                        pagePadding = contentPadding
+                        pagePadding = contentPadding,
+                        activeDatasetName = activeDatasetName
                     )
                 }
             }
@@ -194,6 +199,13 @@ private fun WorkbenchTopBar(
             }
         },
         actions = {
+            IconButton(onClick = actions.onOpenWarehouse) {
+                Icon(
+                    Icons.Outlined.Home,
+                    contentDescription = "Datasets and weights",
+                    modifier = Modifier.size(20.dp)
+                )
+            }
             IconButton(onClick = actions.onManageDataset) {
                 Icon(
                     Icons.AutoMirrored.Outlined.List,
@@ -308,7 +320,8 @@ private fun SinglePaneWorkbench(
     actions: WorkbenchActions,
     widthClass: WindowWidthClass,
     heightClass: WindowHeightClass,
-    pagePadding: Dp
+    pagePadding: Dp,
+    activeDatasetName: String?
 ) {
     val spacing = paneSpacing(widthClass)
     val logHeight = when (heightClass) {
@@ -341,7 +354,7 @@ private fun SinglePaneWorkbench(
                     TrainingCard(state, compact, actions)
                 }
                 item {
-                    DatasetCard(state, imageTotal, labelTotal, pendingCount, compact, actions)
+                    DatasetCard(state, imageTotal, labelTotal, pendingCount, compact, activeDatasetName, actions)
                 }
                 item {
                     EvaluateCard(state, compact, actions)
@@ -378,7 +391,8 @@ private fun TwoPaneWorkbench(
     actions: WorkbenchActions,
     widthClass: WindowWidthClass,
     maxWidth: Dp,
-    pagePadding: Dp
+    pagePadding: Dp,
+    activeDatasetName: String?
 ) {
     val spacing = paneSpacing(widthClass)
     val controlsWidth = (maxWidth * 0.38f).coerceIn(360.dp, 440.dp)
@@ -400,7 +414,7 @@ private fun TwoPaneWorkbench(
                 verticalArrangement = Arrangement.spacedBy(spacing)
             ) {
                 TrainingCard(state, compact, actions)
-                DatasetCard(state, imageTotal, labelTotal, pendingCount, compact, actions)
+                DatasetCard(state, imageTotal, labelTotal, pendingCount, compact, activeDatasetName, actions)
                 EvaluateCard(state, compact, actions)
                 ExportCard(state, actions)
                 Spacer(Modifier.height(4.dp))
@@ -469,12 +483,13 @@ private fun DatasetCard(
     labelTotal: Int,
     pendingCount: Int,
     compact: Boolean,
+    activeDatasetName: String?,
     actions: WorkbenchActions
 ) {
     SectionCard(
         title = "Dataset",
         icon = Icons.AutoMirrored.Outlined.List,
-        subtitle = "Drop files in, then label each one as drone or no-drone"
+        subtitle = "Active: ${activeDatasetName ?: "no dataset"} · drop files in, then label each one"
     ) {
         DropZone(
             hovering = state.dropHover,
@@ -492,13 +507,23 @@ private fun DatasetCard(
                 )
             }
         }
-        OutlinedButton(
-            onClick = actions.onManageDataset,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
-        ) {
-            Icon(Icons.AutoMirrored.Outlined.List, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Manage dataset")
+        ActionFlow {
+            OutlinedButton(
+                onClick = actions.onManageDataset,
+                modifier = Modifier.heightIn(min = 44.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Outlined.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Manage images")
+            }
+            OutlinedButton(
+                onClick = actions.onOpenWarehouse,
+                modifier = Modifier.heightIn(min = 44.dp)
+            ) {
+                Icon(Icons.Outlined.Home, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Warehouse")
+            }
         }
     }
 }

@@ -5,10 +5,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.dronetrainer.data.MODELS
+import com.dronetrainer.ui.PendingFilePick
 import java.io.File
 
 /** Which top-level surface the window is showing. */
-enum class AppScreen { WORKBENCH, DATASET }
+enum class AppScreen { WORKBENCH, DATASET, WAREHOUSE }
 
 /** Semantic tone for the status pill, chips and inline messages. */
 enum class StatusTone { NEUTRAL, INFO, SUCCESS, WARNING, ERROR }
@@ -44,9 +45,13 @@ class TrainerUiState(
     var dropHover by mutableStateOf(false)
     var darkTheme by mutableStateOf(darkTheme)
 
-    /** Overlay stack, topmost first: confirm > annotation > has-drone? */
+    /** True when the dataset screen was opened from the warehouse library. */
+    var datasetReturnToWarehouse by mutableStateOf(false)
+
+    /** Overlay stack, topmost first: file picker > confirm > annotation > has-drone? */
     var confirm by mutableStateOf<PendingConfirm?>(null)
     var annotating by mutableStateOf<File?>(null)
+    var filePicker by mutableStateOf<PendingFilePick?>(null)
 
     val log = mutableStateListOf<String>()
 
@@ -67,7 +72,8 @@ class TrainerUiState(
 
     /** Ctrl+D: switch between the workbench and the dataset manager. */
     fun toggleDataset(): Boolean {
-        if (confirm != null || annotating != null) return false
+        if (confirm != null || annotating != null || filePicker != null) return false
+        datasetReturnToWarehouse = false
         screen = if (screen == AppScreen.DATASET) AppScreen.WORKBENCH else AppScreen.DATASET
         return true
     }
@@ -77,6 +83,10 @@ class TrainerUiState(
      * nothing to dismiss, so the caller can let Escape fall through.
      */
     fun dismissTopmost(): Boolean = when {
+        filePicker != null -> {
+            filePicker = null
+            true
+        }
         confirm != null -> {
             confirm = null
             true
@@ -86,6 +96,11 @@ class TrainerUiState(
             true
         }
         screen == AppScreen.DATASET -> {
+            screen = if (datasetReturnToWarehouse) AppScreen.WAREHOUSE else AppScreen.WORKBENCH
+            datasetReturnToWarehouse = false
+            true
+        }
+        screen == AppScreen.WAREHOUSE -> {
             screen = AppScreen.WORKBENCH
             true
         }

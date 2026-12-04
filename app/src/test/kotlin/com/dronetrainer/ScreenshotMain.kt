@@ -14,16 +14,27 @@ import com.dronetrainer.data.IMAGE_EXTS
 import com.dronetrainer.data.IMAGES_DIR
 import com.dronetrainer.data.LABELS_DIR
 import com.dronetrainer.data.MODELS
+import com.dronetrainer.data.VIDEO_EXTS
+import com.dronetrainer.data.WarehouseDataset
+import com.dronetrainer.data.WarehouseDatasetInfo
+import com.dronetrainer.data.WeightArtifact
 import com.dronetrainer.data.readLabelBox
 import com.dronetrainer.ui.AnnotationOverlay
 import com.dronetrainer.ui.ConfirmOverlay
 import com.dronetrainer.ui.DatasetActions
 import com.dronetrainer.ui.DatasetScreen
+import com.dronetrainer.ui.DatasetEditorOverlay
 import com.dronetrainer.ui.DecisionOverlay
 import com.dronetrainer.ui.DroneTrainerTheme
+import com.dronetrainer.ui.FilePickerMode
+import com.dronetrainer.ui.FilePickerOverlay
+import com.dronetrainer.ui.FilePickerRequest
+import com.dronetrainer.ui.WarehouseActions
+import com.dronetrainer.ui.WarehouseScreen
 import com.dronetrainer.ui.WorkbenchActions
 import com.dronetrainer.ui.WorkbenchScreen
 import java.io.File
+import java.io.RandomAccessFile
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -100,7 +111,71 @@ private fun demoStats(): DatasetStats = DatasetStats(
     valCount = 10_700
 )
 
+private fun demoWarehouseDatasets(): List<WarehouseDatasetInfo> {
+    val now = System.currentTimeMillis()
+    fun record(id: String, name: String, description: String, created: Long, updated: Long) =
+        WarehouseDataset(id, name, description, created, updated, File("/tmp/warehouse/datasets/$id"))
+    return listOf(
+        WarehouseDatasetInfo(
+            record(
+                "drone-dataset",
+                "Drone dataset",
+                "Mixed public datasets plus user-added images",
+                now - 3 * 86_400_000L,
+                now - 3_600_000L
+            ),
+            53_498,
+            53_499
+        ),
+        WarehouseDatasetInfo(
+            record(
+                "night-flights",
+                "Night flights",
+                "Thermal and RGB clips from the back garden",
+                now - 86_400_000L,
+                now - 86_400_000L
+            ),
+            1_240,
+            1_180
+        ),
+        WarehouseDatasetInfo(
+            record(
+                "warehouse-test",
+                "Warehouse test",
+                "Small fixture for the CRUD flow",
+                now - 7_200_000L,
+                now - 7_200_000L
+            ),
+            12,
+            10
+        )
+    )
+}
+
+private fun demoWeights(): List<WeightArtifact> {
+    val now = System.currentTimeMillis()
+    fun sparse(name: String, bytes: Long): File = File.createTempFile("demo-$name", ".pt").apply {
+        RandomAccessFile(this, "rw").use { it.setLength(bytes) }
+        deleteOnExit()
+    }
+    return listOf(
+        WeightArtifact(
+            "yolov11n", "drone-dataset", "Drone dataset", now - 3_600_000L,
+            sparse("best", 5_400_000L), "Trained in Drone Trainer"
+        ),
+        WeightArtifact(
+            "yolov3-tiny", "drone-dataset", "Drone dataset", now - 86_400_000L,
+            sparse("final", 34_700_000L), "Darknet training run"
+        ),
+        WeightArtifact(
+            "yolov8s", "night-flights", "Night flights", now - 172_800_000L,
+            sparse("best-night", 22_100_000L), "Trained in Drone Trainer"
+        )
+    )
+}
+
 private val workbenchActions = WorkbenchActions()
+private val warehouseActions = WarehouseActions()
 
 @OptIn(ExperimentalComposeUiApi::class)
 private class Shooter(private val outDir: File) {
@@ -110,6 +185,7 @@ private class Shooter(private val outDir: File) {
         width: Int,
         height: Int,
         dark: Boolean = false,
+        settleMillis: Long = 0L,
         content: @Composable () -> Unit
     ) {
         val scene = ImageComposeScene(
@@ -121,9 +197,17 @@ private class Shooter(private val outDir: File) {
         }
         try {
             // Several frames let onSizeChanged / LaunchedEffect work settle
-            // (the annotation box is placed after the first measure).
+            // (the annotation box is placed after the first measure; the file
+            // picker scans its folder on a background thread).
             var image = scene.render()
-            repeat(4) { frame -> image = scene.render(frame * 16_000_000L) }
+            if (settleMillis > 0L) {
+                repeat(4) { frame ->
+                    Thread.sleep(settleMillis / 4)
+                    image = scene.render(frame * 16_000_000L)
+                }
+            } else {
+                repeat(4) { frame -> image = scene.render(frame * 16_000_000L) }
+            }
             val data = image.encodeToData(EncodedImageFormat.PNG)
                 ?: error("Could not encode $name as PNG")
             val file = File(outDir, "$name.png")
@@ -265,6 +349,124 @@ fun main(args: Array<String>) {
                     action = {}
                 ),
                 onDismiss = {}
+            )
+        }
+    }
+
+    val warehouseDatasets = demoWarehouseDatasets()
+    val warehouseWeights = demoWeights()
+
+    shooter.shot("14-warehouse-compact", 520, 900, false) {
+        WarehouseScreen(
+            datasets = warehouseDatasets,
+            weights = warehouseWeights,
+            activeDatasetId = "drone-dataset",
+            busy = false,
+            message = "Created “Night flights” and made it active.",
+            actions = warehouseActions
+        )
+    }
+
+    shooter.shot("15-warehouse-large-dark", 1500, 1000, true) {
+        WarehouseScreen(
+            datasets = warehouseDatasets,
+            weights = warehouseWeights,
+            activeDatasetId = "night-flights",
+            busy = false,
+            message = null,
+            actions = warehouseActions
+        )
+    }
+
+    shooter.shot("16-warehouse-editor", 520, 900, false) {
+        Box(Modifier.fillMaxSize()) {
+            WarehouseScreen(
+                datasets = warehouseDatasets,
+                weights = warehouseWeights,
+                activeDatasetId = "drone-dataset",
+                busy = false,
+                message = null,
+                actions = warehouseActions
+            )
+            DatasetEditorOverlay(
+                title = "New dataset",
+                confirmLabel = "Create",
+                initialName = "Night flights",
+                initialDescription = "Thermal and RGB clips from the back garden",
+                onCancel = {},
+                onConfirm = { _, _ -> }
+            )
+        }
+    }
+
+    // File picker overlay: compact open, expanded dark, and save mode.
+    shooter.shot("17-picker-open-compact", 460, 860, false, settleMillis = 1600) {
+        Box(Modifier.fillMaxSize()) {
+            WorkbenchScreen(
+                state = demoState(busy = false),
+                imageTotal = 53_498,
+                labelTotal = 48_902,
+                pendingCount = 0,
+                actions = workbenchActions
+            )
+            FilePickerOverlay(
+                request = FilePickerRequest(
+                    title = "Add images or videos",
+                    extensions = (IMAGE_EXTS + VIDEO_EXTS).toList(),
+                    multiSelection = true,
+                    initialDirectory = IMAGES_DIR,
+                    confirmVerb = "Add"
+                ),
+                onPicked = {},
+                onCancel = {}
+            )
+        }
+    }
+
+    shooter.shot("18-picker-open-expanded-dark", 1280, 900, true, settleMillis = 1600) {
+        Box(Modifier.fillMaxSize()) {
+            DatasetScreen(
+                items = items,
+                stats = stats,
+                scanning = false,
+                actionMessage = null,
+                actions = datasetActions
+            )
+            FilePickerOverlay(
+                request = FilePickerRequest(
+                    title = "Add images to the dataset",
+                    extensions = IMAGE_EXTS.toList(),
+                    multiSelection = true,
+                    initialDirectory = IMAGES_DIR,
+                    confirmVerb = "Add"
+                ),
+                onPicked = {},
+                onCancel = {}
+            )
+        }
+    }
+
+    shooter.shot("19-picker-save", 1180, 860, false, settleMillis = 900) {
+        Box(Modifier.fillMaxSize()) {
+            WorkbenchScreen(
+                state = demoState(busy = false),
+                imageTotal = 53_498,
+                labelTotal = 48_902,
+                pendingCount = 0,
+                actions = workbenchActions
+            )
+            FilePickerOverlay(
+                request = FilePickerRequest(
+                    title = "Save prediction image",
+                    mode = FilePickerMode.SAVE,
+                    multiSelection = false,
+                    extensions = listOf("jpg", "jpeg", "png", "bmp"),
+                    initialDirectory = IMAGES_DIR,
+                    suggestedName = "0001_pred.jpg",
+                    confirmVerb = "Save"
+                ),
+                onPicked = {},
+                onCancel = {}
             )
         }
     }

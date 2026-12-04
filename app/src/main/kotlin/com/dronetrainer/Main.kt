@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
@@ -26,6 +27,7 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.dronetrainer.data.ACTIVE_DATASET
 import com.dronetrainer.data.Backend
 import com.dronetrainer.data.DatasetItem
 import com.dronetrainer.data.DatasetStats
@@ -33,7 +35,12 @@ import com.dronetrainer.data.IMAGE_EXTS
 import com.dronetrainer.data.ModelDef
 import com.dronetrainer.data.PROJECT_ROOT
 import com.dronetrainer.data.VIDEO_EXTS
+import com.dronetrainer.data.WAREHOUSE
+import com.dronetrainer.data.WarehouseDataset
+import com.dronetrainer.data.WarehouseDatasetInfo
+import com.dronetrainer.data.WeightArtifact
 import com.dronetrainer.data.addImage
+import com.dronetrainer.data.formatCount
 import com.dronetrainer.data.cleanOrphanLabels
 import com.dronetrainer.data.countOrphanLabels
 import com.dronetrainer.data.deleteDatasetItem
@@ -41,18 +48,30 @@ import com.dronetrainer.data.imageCount
 import com.dronetrainer.data.labelCount
 import com.dronetrainer.data.loadDatasetItems
 import com.dronetrainer.data.readLabelBox
-import com.dronetrainer.data.rescanDatasetItem
+import com.dronetrainer.data.relabelItem
 import com.dronetrainer.data.statsOf
+import com.dronetrainer.data.withoutItem
 import com.dronetrainer.data.uniqueVideoStem
+import com.dronetrainer.data.useDataset
 import com.dronetrainer.data.writeLabelFor
 import com.dronetrainer.ui.AnnotationOverlay
 import com.dronetrainer.ui.ConfirmOverlay
 import com.dronetrainer.ui.DatasetActions
+import com.dronetrainer.ui.DatasetEditorOverlay
 import com.dronetrainer.ui.DatasetScreen
 import com.dronetrainer.ui.DecisionOverlay
 import com.dronetrainer.ui.DroneTrainerTheme
+import com.dronetrainer.ui.FilePickerMode
+import com.dronetrainer.ui.FilePickerOverlay
+import com.dronetrainer.ui.FilePickerRequest
+import com.dronetrainer.ui.PendingFilePick
+import com.dronetrainer.ui.WarehouseActions
+import com.dronetrainer.ui.WarehouseScreen
+import com.dronetrainer.ui.formatBytes
+import com.dronetrainer.ui.formatTimestamp
 import com.dronetrainer.ui.WorkbenchActions
 import com.dronetrainer.ui.WorkbenchScreen
+import java.awt.Desktop
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
 import java.awt.datatransfer.DataFlavor
@@ -64,8 +83,6 @@ import java.awt.dnd.DropTargetDropEvent
 import java.awt.dnd.DropTargetEvent
 import java.io.File
 import java.util.prefs.Preferences
-import javax.swing.JFileChooser
-import javax.swing.filechooser.FileNameExtensionFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -105,7 +122,21 @@ private object AppPreferences {
 fun main() = application {
     val density = LocalDensity.current
     val systemDark = isSystemInDarkTheme()
-    val state = remember { TrainerUiState(darkTheme = AppPreferences.darkThemeOr(systemDark)) }
+    val state = remember {
+        TrainerUiState(darkTheme = AppPreferences.darkThemeOr(systemDark)).also { ui ->
+            // Create/attach the warehouse before the UI reads dataset counts.
+            // On the first run this renames the legacy dataset/ images+labels
+            // into warehouse/datasets/<id>/ and leaves symlinks in their place.
+            runCatching { WAREHOUSE.bootstrap() }
+                .onSuccess { dataset ->
+                    useDataset(dataset)
+                    ui.appendLog(">>> warehouse: active dataset \"${dataset.name}\" — ${dataset.dir.absolutePath}")
+                }
+                .onFailure { error ->
+                    ui.appendLog(">>> warehouse unavailable: ${error.message}")
+                }
+        }
+    }
 
     // Reopen at the last size, clamped to this monitor; first run uses a
     // comfortable default. Sizes are dp so HiDPI screens behave.
@@ -150,6 +181,14 @@ fun main() = application {
             } else {
                 when {
                     event.key == Key.Escape -> state.dismissTopmost()
+                    event.isCtrlPressed && event.isShiftPressed && event.key == Key.D -> {
+                        if (state.confirm == null && state.annotating == null && state.filePicker == null) {
+                            state.screen = AppScreen.WAREHOUSE
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     event.isCtrlPressed && event.key == Key.D -> state.toggleDataset()
                     event.isCtrlPressed && event.key == Key.T -> {
                         state.darkTheme = !state.darkTheme
@@ -195,6 +234,15 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
     var datasetRefreshKey by remember { mutableStateOf(0) }
     var datasetActionMsg by remember { mutableStateOf<String?>(null) }
 
+    // Warehouse library: datasets, archived weights, and the active mount.
+    var activeWarehouseDataset by remember { mutableStateOf(ACTIVE_DATASET) }
+    var warehouseInfos by remember { mutableStateOf<List<WarehouseDatasetInfo>>(emptyList()) }
+    var warehouseWeights by remember { mutableStateOf<List<WeightArtifact>>(emptyList()) }
+    var warehouseBusy by remember { mutableStateOf(false) }
+    var warehouseMessage by remember { mutableStateOf<String?>(null) }
+    var warehouseRefreshKey by remember { mutableStateOf(0) }
+    var datasetEditor by remember { mutableStateOf<DatasetEditor?>(null) }
+
     fun refresh() {
         statsTick++
     }
@@ -203,13 +251,13 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
     // and recompute stats from the in-memory list. Scanning all 53k images
     // for every annotation would make the labeling loop crawl.
     fun syncDatasetItem(imageFile: File) {
-        val index = datasetItems.indexOfFirst { it.imageFile == imageFile }
-        if (index < 0) {
+        val updated = relabelItem(datasetItems, imageFile)
+        if (updated == null) {
+            // Not loaded (for example, labeling from the workbench): the next
+            // open of the manager scans anyway, so just let it re-read later.
             datasetRefreshKey++
             return
         }
-        val updated = datasetItems.toMutableList()
-        updated[index] = rescanDatasetItem(updated[index])
         datasetItems = updated
         datasetStats = statsOf(updated)
     }
@@ -219,7 +267,7 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
             datasetRefreshKey++
             return
         }
-        val updated = datasetItems.filterNot { it.imageFile == item.imageFile }
+        val updated = withoutItem(datasetItems, item.imageFile)
         datasetItems = updated
         datasetStats = statsOf(updated)
     }
@@ -228,25 +276,95 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
         state.appendLog(line)
     }
 
-    fun pickFiles(title: String, extensions: Array<String>, multi: Boolean = true): List<File> {
-        val chooser = JFileChooser().apply {
-            dialogTitle = title
-            isMultiSelectionEnabled = multi
-            fileSelectionMode = JFileChooser.FILES_ONLY
-            fileFilter = FileNameExtensionFilter("Supported files", *extensions)
-        }
-        return if (chooser.showOpenDialog(window) == JFileChooser.APPROVE_OPTION) {
-            chooser.selectedFiles.toList()
-        } else {
-            emptyList()
+    /** App-side switch after the warehouse has mounted a dataset. */
+    fun switchActiveDataset(dataset: WarehouseDataset, openImages: Boolean) {
+        useDataset(dataset)
+        activeWarehouseDataset = dataset
+        // Drop the previous dataset's scanned page.
+        datasetItems = emptyList()
+        datasetStats = DatasetStats()
+        datasetActionMsg = null
+        refresh()
+        datasetRefreshKey++
+        if (openImages) {
+            state.datasetReturnToWarehouse = true
+            state.screen = AppScreen.DATASET
         }
     }
 
+    fun activateWarehouseDataset(info: WarehouseDatasetInfo, openImages: Boolean) {
+        if (state.busy) {
+            warehouseMessage = "Stop the running process before switching datasets."
+            return
+        }
+        if (activeWarehouseDataset?.id == info.dataset.id) {
+            if (openImages) {
+                state.datasetReturnToWarehouse = true
+                state.screen = AppScreen.DATASET
+            }
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching { WAREHOUSE.activate(info.dataset.id) }
+                .onSuccess { dataset ->
+                    withContext(Dispatchers.Main) {
+                        switchActiveDataset(dataset, openImages)
+                        warehouseMessage = "Activated \"${dataset.name}\"."
+                        warehouseRefreshKey++
+                    }
+                }
+                .onFailure { error ->
+                    withContext(Dispatchers.Main) {
+                        warehouseMessage = "Could not switch dataset: ${error.message}"
+                    }
+                }
+        }
+    }
+
+    /**
+     * Opens the in-app file picker. It is a Compose overlay rather than a
+     * Swing file dialog, so it follows the window's theme and reflows with it;
+     * the selection therefore arrives through [onPicked] instead of being
+     * returned from this call.
+     */
+    fun pickFiles(
+        title: String,
+        extensions: Array<String>,
+        multi: Boolean = true,
+        mode: FilePickerMode = FilePickerMode.OPEN,
+        initialDirectory: File? = null,
+        suggestedName: String = "",
+        confirmVerb: String = "Open",
+        onPicked: (List<File>) -> Unit
+    ) {
+        state.filePicker = PendingFilePick(
+            request = FilePickerRequest(
+                title = title,
+                mode = mode,
+                multiSelection = multi,
+                extensions = extensions.toList(),
+                initialDirectory = initialDirectory,
+                suggestedName = suggestedName,
+                confirmVerb = confirmVerb
+            ),
+            onPicked = onPicked
+        )
+    }
+
     fun enqueueImages(files: List<File>) {
-        val added = files.mapNotNull { addImage(it) }
-        if (added.isNotEmpty()) {
-            pending.addAll(added)
-            refresh()
+        if (files.isEmpty()) return
+        // Copying a folder's worth of full-size photographs takes long enough
+        // that it must not run on the UI thread; only the queue update comes back.
+        scope.launch(Dispatchers.IO) {
+            val added = files.mapNotNull { file -> runCatching { addImage(file) }.getOrNull() }
+            withContext(Dispatchers.Main) {
+                if (added.isNotEmpty()) {
+                    pending.addAll(added)
+                    refresh()
+                }
+                val failed = files.size - added.size
+                if (failed > 0) appendLog(">>> $failed file(s) could not be copied into the dataset")
+            }
         }
     }
 
@@ -287,7 +405,8 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
         command: List<String>,
         statusLabel: String,
         clearLog: Boolean,
-        env: Map<String, String> = emptyMap()
+        env: Map<String, String> = emptyMap(),
+        onSuccess: (() -> Unit)? = null
     ) {
         if (state.busy) return
         state.busy = true
@@ -316,6 +435,10 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
                         if (code == 0) "Done" else "Failed (exit $code)",
                         if (code == 0) StatusTone.SUCCESS else StatusTone.ERROR
                     )
+                    if (code == 0) {
+                        runCatching { onSuccess?.invoke() }
+                            .onFailure { appendLog(">>> post-run step failed: ${it.message}") }
+                    }
                 }
             } catch (e: Exception) {
                 appendLog(">>> error: ${e.message}")
@@ -338,27 +461,40 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
             Backend.ULTRALYTICS ->
                 listOf(".venv-ultralytics/bin/python", "scripts/train_ultralytics.py", model.id)
         }
-        launchProcess(command, "Training ${model.id}…", clearLog = true)
+        val datasetAtStart = ACTIVE_DATASET
+        launchProcess(command, "Training ${model.id}…", clearLog = true) {
+            // Archive the freshly trained weights in the warehouse, tagged with
+            // the dataset that was mounted when the run started.
+            val weights = when (model.backend) {
+                Backend.DARKNET -> File(PROJECT_ROOT, "backup/${model.id}-drone_final.weights")
+                Backend.ULTRALYTICS -> File(PROJECT_ROOT, "runs/${model.id}/weights/best.pt")
+            }
+            if (!weights.isFile) {
+                appendLog(">>> weights not found at ${weights.absolutePath}; nothing archived")
+            } else {
+                runCatching {
+                    WAREHOUSE.archiveWeights(
+                        model = model.id,
+                        dataset = datasetAtStart,
+                        source = weights,
+                        note = "Trained in Drone Trainer"
+                    )
+                }.onSuccess { artifact ->
+                    appendLog(">>> weights archived: ${artifact.file.absolutePath}")
+                    warehouseRefreshKey++
+                }.onFailure { error ->
+                    appendLog(">>> weights archive failed: ${error.message}")
+                }
+            }
+        }
     }
 
-    fun runTestImage(model: ModelDef) {
-        val image = pickFiles("Choose an image to test", arrayOf("jpg", "jpeg", "png", "bmp", "webp"), multi = false)
-            .firstOrNull() ?: return
-
-        var outArgs: List<String> = emptyList()
-        if (model.backend == Backend.ULTRALYTICS) {
-            val saveChooser = JFileChooser().apply {
-                dialogTitle = "Save prediction image"
-                dialogType = JFileChooser.SAVE_DIALOG
-                fileFilter = FileNameExtensionFilter("Images (jpg, png, bmp)", "jpg", "jpeg", "png", "bmp")
-                selectedFile = File(image.parentFile, image.nameWithoutExtension + "_pred.jpg")
-            }
-            if (saveChooser.showSaveDialog(window) != JFileChooser.APPROVE_OPTION) return
-            var out = saveChooser.selectedFile ?: return
-            if (out.extension.isBlank()) out = File(out.absolutePath + ".jpg")
-            outArgs = listOf("--out", out.absolutePath)
+    fun startTestImage(model: ModelDef, image: File, out: File?) {
+        val outArgs = if (model.backend == Backend.ULTRALYTICS && out != null) {
+            listOf("--out", out.absolutePath)
+        } else {
+            emptyList()
         }
-
         val command = when (model.backend) {
             Backend.DARKNET ->
                 listOf("bash", "scripts/test.sh", model.id, image.absolutePath)
@@ -369,6 +505,33 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
                 ) + outArgs
         }
         launchProcess(command, "Testing ${model.id}…", clearLog = true)
+    }
+
+    fun runTestImage(model: ModelDef) {
+        pickFiles(
+            title = "Choose an image to test",
+            extensions = arrayOf("jpg", "jpeg", "png", "bmp", "webp"),
+            multi = false,
+            confirmVerb = "Test"
+        ) { picked ->
+            val image = picked.firstOrNull() ?: return@pickFiles
+            if (model.backend == Backend.ULTRALYTICS) {
+                pickFiles(
+                    title = "Save prediction image",
+                    extensions = arrayOf("jpg", "jpeg", "png", "bmp"),
+                    multi = false,
+                    mode = FilePickerMode.SAVE,
+                    initialDirectory = image.parentFile,
+                    suggestedName = image.nameWithoutExtension + "_pred.jpg",
+                    confirmVerb = "Save"
+                ) { targets ->
+                    val out = targets.firstOrNull() ?: return@pickFiles
+                    startTestImage(model, image, out)
+                }
+            } else {
+                startTestImage(model, image, null)
+            }
+        }
     }
 
     fun runValidate(model: ModelDef) {
@@ -425,32 +588,32 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
     fun handleDroppedFiles(files: List<File>) {
         val images = files.filter { it.extension.lowercase() in IMAGE_EXTS }
         val videos = files.filter { it.extension.lowercase() in VIDEO_EXTS }
-        val before = pending.size
         enqueueImages(images)
         videos.forEach { extractVideo(it) }
         val skipped = files.size - images.size - videos.size
         appendLog(
-            ">>> dropped ${files.size} file(s): ${pending.size - before} image(s), ${videos.size} video(s)" +
+            ">>> dropped ${files.size} file(s): ${images.size} image(s), ${videos.size} video(s)" +
                 if (skipped > 0) ", $skipped skipped" else ""
         )
     }
 
     fun browseAndEnqueue() {
-        val files = pickFiles(
-            "Add images or videos",
-            (IMAGE_EXTS + VIDEO_EXTS).toTypedArray()
-        )
-        if (files.isEmpty()) return
-        val images = files.filter { it.extension.lowercase() in IMAGE_EXTS }
-        val videos = files.filter { it.extension.lowercase() in VIDEO_EXTS }
-        val before = pending.size
-        enqueueImages(images)
-        videos.forEach { extractVideo(it) }
-        val skipped = files.size - images.size - videos.size
-        appendLog(
-            ">>> added ${pending.size - before} image(s), ${videos.size} video(s)" +
-                if (skipped > 0) ", $skipped skipped" else ""
-        )
+        pickFiles(
+            title = "Add images or videos",
+            extensions = (IMAGE_EXTS + VIDEO_EXTS).toTypedArray(),
+            confirmVerb = "Add"
+        ) { files ->
+            if (files.isEmpty()) return@pickFiles
+            val images = files.filter { it.extension.lowercase() in IMAGE_EXTS }
+            val videos = files.filter { it.extension.lowercase() in VIDEO_EXTS }
+            enqueueImages(images)
+            videos.forEach { extractVideo(it) }
+            val skipped = files.size - images.size - videos.size
+            appendLog(
+                ">>> added ${images.size} image(s), ${videos.size} video(s)" +
+                    if (skipped > 0) ", $skipped skipped" else ""
+            )
+        }
     }
 
     val handleDropped by androidx.compose.runtime.rememberUpdatedState<(List<File>) -> Unit> { files ->
@@ -510,6 +673,19 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
         }
     }
 
+    // Load the warehouse library whenever its screen is shown or an action
+    // changes it. Counts are computed off the UI thread.
+    LaunchedEffect(state.screen, warehouseRefreshKey) {
+        if (state.screen != AppScreen.WAREHOUSE) return@LaunchedEffect
+        warehouseBusy = true
+        val infos = withContext(Dispatchers.IO) { WAREHOUSE.listDatasetInfos() }
+        val artifacts = withContext(Dispatchers.IO) { WAREHOUSE.listWeights() }
+        warehouseInfos = infos
+        warehouseWeights = artifacts
+        activeWarehouseDataset = WAREHOUSE.activeDataset() ?: activeWarehouseDataset
+        warehouseBusy = false
+    }
+
     // Counters only change when a run or a label write bumps statsTick; listing
     // 53k directory entries on every recomposition would be wasteful.
     val imageTotal = remember(statsTick) { imageCount() }
@@ -526,8 +702,13 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
         onTrain = { runTraining(state.selectedModel) },
         onBrowse = { browseAndEnqueue() },
         onManageDataset = {
+            state.datasetReturnToWarehouse = false
             datasetActionMsg = null
             state.screen = AppScreen.DATASET
+        },
+        onOpenWarehouse = {
+            warehouseMessage = null
+            state.screen = AppScreen.WAREHOUSE
         },
         onTestImage = { runTestImage(state.selectedModel) },
         onValidate = { runValidate(state.selectedModel) },
@@ -553,20 +734,29 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
     }
 
     val datasetActions = DatasetActions(
-        onBack = { state.screen = AppScreen.WORKBENCH },
+        onBack = {
+            state.screen = if (state.datasetReturnToWarehouse) AppScreen.WAREHOUSE else AppScreen.WORKBENCH
+            state.datasetReturnToWarehouse = false
+        },
+        onOpenWarehouse = {
+            state.datasetReturnToWarehouse = false
+            state.screen = AppScreen.WAREHOUSE
+        },
         onRefresh = {
             datasetActionMsg = null
             datasetRefreshKey++
         },
         onAddImages = {
-            val chosen = pickFiles(
-                "Add images to the dataset",
-                IMAGE_EXTS.toTypedArray()
-            )
-            if (chosen.isNotEmpty()) {
-                enqueueImages(chosen)
-                datasetRefreshKey++
-                datasetActionMsg = "Queued ${chosen.size} image(s) — answer drone / no-drone on the workbench."
+            pickFiles(
+                title = "Add images to the dataset",
+                extensions = IMAGE_EXTS.toTypedArray(),
+                confirmVerb = "Add"
+            ) { chosen ->
+                if (chosen.isNotEmpty()) {
+                    enqueueImages(chosen)
+                    datasetRefreshKey++
+                    datasetActionMsg = "Queued ${chosen.size} image(s) — answer drone / no-drone on the workbench."
+                }
             }
         },
         onImportHuggingFace = {
@@ -642,6 +832,77 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
         }
     )
 
+    val warehouseActions = WarehouseActions(
+        onBack = { state.screen = AppScreen.WORKBENCH },
+        onNewDataset = { datasetEditor = DatasetEditor(null, "New dataset", "Create") },
+        onOpenDataset = { info -> activateWarehouseDataset(info, openImages = true) },
+        onActivateDataset = { info -> activateWarehouseDataset(info, openImages = false) },
+        onRenameDataset = { info ->
+            datasetEditor = DatasetEditor(info.dataset, "Rename dataset", "Save")
+        },
+        onDeleteDataset = { info ->
+            val dataset = info.dataset
+            state.confirm = PendingConfirm(
+                title = "Delete “${dataset.name}”?",
+                body = "${formatCount(info.images)} images and ${formatCount(info.labels)} labels are " +
+                    "moved to warehouse/.trash and then deleted. This cannot be undone.",
+                confirmLabel = "Delete dataset"
+            ) {
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        val trash = WAREHOUSE.deleteDataset(dataset.id)
+                        withContext(Dispatchers.Main) {
+                            warehouseMessage = "Deleted “${dataset.name}”."
+                            warehouseRefreshKey++
+                        }
+                        WAREHOUSE.purge(trash)
+                    } catch (error: Exception) {
+                        withContext(Dispatchers.Main) {
+                            warehouseMessage = "Delete failed: ${error.message}"
+                        }
+                    }
+                }
+            }
+        },
+        onOpenWeightsFolder = { artifact ->
+            scope.launch(Dispatchers.IO) {
+                runCatching { Desktop.getDesktop().open(artifact.dir) }
+                    .onFailure { error ->
+                        withContext(Dispatchers.Main) {
+                            warehouseMessage = "Could not open folder: ${error.message}"
+                        }
+                    }
+            }
+        },
+        onDeleteWeights = { artifact ->
+            state.confirm = PendingConfirm(
+                title = "Delete these weights?",
+                body = "${artifact.file.name} (${formatBytes(artifact.sizeBytes)}, " +
+                    "${formatTimestamp(artifact.createdAt)}) will be removed from warehouse/weights.",
+                confirmLabel = "Delete weights"
+            ) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching { WAREHOUSE.deleteWeights(artifact) }
+                        .onSuccess {
+                            withContext(Dispatchers.Main) {
+                                warehouseMessage = "Deleted ${artifact.file.name}."
+                                warehouseRefreshKey++
+                            }
+                        }
+                        .onFailure { error ->
+                            withContext(Dispatchers.Main) {
+                                warehouseMessage = "Delete failed: ${error.message}"
+                            }
+                        }
+                }
+            }
+        },
+        onRefresh = {
+            warehouseMessage = null
+            warehouseRefreshKey++
+        }
+    )
+
     Box(Modifier.fillMaxSize()) {
         when (state.screen) {
             AppScreen.WORKBENCH -> WorkbenchScreen(
@@ -649,7 +910,8 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
                 imageTotal = imageTotal,
                 labelTotal = labelTotal,
                 pendingCount = pendingRemaining,
-                actions = workbenchActions
+                actions = workbenchActions,
+                activeDatasetName = activeWarehouseDataset?.name
             )
 
             AppScreen.DATASET -> DatasetScreen(
@@ -658,10 +920,20 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
                 scanning = datasetScanning,
                 actionMessage = datasetActionMsg,
                 actions = datasetActions,
+                datasetName = activeWarehouseDataset?.name,
                 statusText = state.status,
                 statusTone = state.statusTone,
                 busy = state.busy,
                 onViewLog = { state.screen = AppScreen.WORKBENCH }
+            )
+
+            AppScreen.WAREHOUSE -> WarehouseScreen(
+                datasets = warehouseInfos,
+                weights = warehouseWeights,
+                activeDatasetId = activeWarehouseDataset?.id,
+                busy = warehouseBusy,
+                message = warehouseMessage,
+                actions = warehouseActions
             )
         }
 
@@ -705,5 +977,71 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
                 onDismiss = { state.confirm = null }
             )
         }
+
+        datasetEditor?.let { editor ->
+            DatasetEditorOverlay(
+                title = editor.title,
+                confirmLabel = editor.confirmLabel,
+                initialName = editor.existing?.name ?: "",
+                initialDescription = editor.existing?.description ?: "",
+                onCancel = { datasetEditor = null },
+                onConfirm = { name, description ->
+                    val existing = editor.existing
+                    datasetEditor = null
+                    scope.launch(Dispatchers.IO) {
+                        runCatching {
+                            if (existing == null) {
+                                val created = WAREHOUSE.createDataset(name, description)
+                                if (!state.busy) WAREHOUSE.activate(created.id)
+                                created to true
+                            } else {
+                                WAREHOUSE.updateDataset(existing.id, name, description) to false
+                            }
+                        }.onSuccess { (dataset, isNew) ->
+                            withContext(Dispatchers.Main) {
+                                if (isNew) {
+                                    if (!state.busy) {
+                                        switchActiveDataset(dataset, openImages = false)
+                                        warehouseMessage = "Created “${dataset.name}” and made it active."
+                                    } else {
+                                        warehouseMessage = "Created “${dataset.name}”; stop the run to activate it."
+                                    }
+                                } else {
+                                    if (activeWarehouseDataset?.id == dataset.id) {
+                                        activeWarehouseDataset = dataset
+                                    }
+                                    warehouseMessage = "Saved “${dataset.name}”."
+                                }
+                                warehouseRefreshKey++
+                            }
+                        }.onFailure { error ->
+                            withContext(Dispatchers.Main) {
+                                warehouseMessage = "Save failed: ${error.message}"
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        // The file picker is the topmost modal: picking a file can chain into
+        // another picker (test image -> save prediction), so it renders last.
+        state.filePicker?.let { picker ->
+            FilePickerOverlay(
+                request = picker.request,
+                onPicked = { files ->
+                    state.filePicker = null
+                    picker.onPicked(files)
+                },
+                onCancel = { state.filePicker = null }
+            )
+        }
     }
 }
+
+/** Create/rename dialog payload for the warehouse library. */
+private data class DatasetEditor(
+    val existing: WarehouseDataset?,
+    val title: String,
+    val confirmLabel: String
+)

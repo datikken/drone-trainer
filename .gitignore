@@ -10,6 +10,9 @@ venv/
 dataset/
 tmp/
 
+# ---- Warehouse: user datasets, trained weights, trash ----
+warehouse/
+
 # ---- Model weights & produced results ----
 *.pt
 *.weights
@@ -33,6 +36,9 @@ backup/
 .gradle/
 .gradle-dist/
 build/
+
+# ---- Installer log ----
+install.log
 
 # ---- IDE / OS ----
 .idea/*

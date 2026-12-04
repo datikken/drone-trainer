@@ -28,8 +28,27 @@ val PROJECT_ROOT: File = run {
     if (isProject(candidate)) candidate else known
 }
 
-val IMAGES_DIR = File(PROJECT_ROOT, "dataset/images")
-val LABELS_DIR = File(PROJECT_ROOT, "dataset/labels")
+/**
+ * Active dataset paths. The warehouse mounts the chosen dataset over
+ * `dataset/{images,labels,train.txt,valid.txt}` for the Python/Darknet
+ * scripts, and these point at the same files for the app itself.
+ */
+var IMAGES_DIR: File = File(PROJECT_ROOT, "dataset/images")
+var LABELS_DIR: File = File(PROJECT_ROOT, "dataset/labels")
+var TRAIN_FILE: File = File(PROJECT_ROOT, "dataset/train.txt")
+var VALID_FILE: File = File(PROJECT_ROOT, "dataset/valid.txt")
+var ACTIVE_DATASET: WarehouseDataset? = null
+
+val WAREHOUSE: Warehouse = Warehouse(File(PROJECT_ROOT, "warehouse"), PROJECT_ROOT)
+
+/** Make [dataset] the active dataset for the app's direct file access. */
+fun useDataset(dataset: WarehouseDataset) {
+    ACTIVE_DATASET = dataset
+    IMAGES_DIR = dataset.imagesDir
+    LABELS_DIR = dataset.labelsDir
+    TRAIN_FILE = dataset.trainFile
+    VALID_FILE = dataset.validFile
+}
 
 val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "bmp", "webp", "gif")
 val VIDEO_EXTS = setOf("mp4", "avi", "mov", "mkv", "webm", "m4v", "mts", "m2ts")
@@ -112,8 +131,8 @@ data class DatasetStats(
 enum class DatasetFilter { ALL, POSITIVES, NEGATIVES, UNLABELED }
 
 fun loadDatasetItems(): Pair<List<DatasetItem>, DatasetStats> {
-    val trainFile = File(PROJECT_ROOT, "dataset/train.txt")
-    val valFile = File(PROJECT_ROOT, "dataset/valid.txt")
+    val trainFile = TRAIN_FILE
+    val valFile = VALID_FILE
 
     fun readPaths(file: File): Set<String> =
         if (!file.exists()) emptySet()
@@ -190,6 +209,22 @@ fun rescanDatasetItem(item: DatasetItem): DatasetItem {
     val boxes = if (hasLabel) item.labelFile.readLines().count { it.isNotBlank() } else 0
     return item.copy(hasLabelFile = hasLabel, boxCount = boxes)
 }
+
+/**
+ * Returns a copy of [items] with the entry for [imageFile] re-read from disk.
+ * Null means the image is not in the list. Only one label file is touched.
+ */
+fun relabelItem(items: List<DatasetItem>, imageFile: File): List<DatasetItem>? {
+    val index = items.indexOfFirst { it.imageFile == imageFile }
+    if (index < 0) return null
+    val updated = items.toMutableList()
+    updated[index] = rescanDatasetItem(updated[index])
+    return updated
+}
+
+/** Returns [items] without the entry for [imageFile]. */
+fun withoutItem(items: List<DatasetItem>, imageFile: File): List<DatasetItem> =
+    items.filterNot { it.imageFile == imageFile }
 
 /** Aggregates stats from an already-loaded item list (no file I/O). */
 fun statsOf(items: List<DatasetItem>): DatasetStats {

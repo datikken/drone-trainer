@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -96,6 +97,7 @@ import kotlin.math.min
 /** Callbacks for the dataset manager. */
 data class DatasetActions(
     val onBack: () -> Unit = {},
+    val onOpenWarehouse: () -> Unit = {},
     val onRefresh: () -> Unit = {},
     val onAddImages: () -> Unit = {},
     val onImportHuggingFace: () -> Unit = {},
@@ -121,6 +123,7 @@ fun DatasetScreen(
     actionMessage: String?,
     actions: DatasetActions,
     modifier: Modifier = Modifier,
+    datasetName: String? = null,
     statusText: String = "Idle",
     statusTone: StatusTone = StatusTone.NEUTRAL,
     busy: Boolean = false,
@@ -169,8 +172,10 @@ fun DatasetScreen(
                 DatasetTopBar(
                     stats = stats,
                     scanning = scanning,
+                    datasetName = datasetName,
                     onBack = actions.onBack,
-                    onRefresh = actions.onRefresh
+                    onRefresh = actions.onRefresh,
+                    onOpenWarehouse = actions.onOpenWarehouse
                 )
             }
         ) { innerPadding ->
@@ -275,8 +280,10 @@ fun DatasetScreen(
 private fun DatasetTopBar(
     stats: DatasetStats,
     scanning: Boolean,
+    datasetName: String?,
     onBack: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onOpenWarehouse: () -> Unit
 ) {
     TopAppBar(
         navigationIcon = {
@@ -286,7 +293,12 @@ private fun DatasetTopBar(
         },
         title = {
             Column {
-                Text("Dataset", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    datasetName ?: "Dataset",
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     "${formatCount(stats.totalImages)} images · ${formatCount(stats.trainCount)} train / ${formatCount(stats.valCount)} val",
                     style = MaterialTheme.typography.labelSmall,
@@ -303,6 +315,9 @@ private fun DatasetTopBar(
                     strokeWidth = 2.dp
                 )
                 Spacer(Modifier.width(10.dp))
+            }
+            IconButton(onClick = onOpenWarehouse) {
+                Icon(Icons.Outlined.Home, contentDescription = "Datasets and weights")
             }
             IconButton(onClick = onRefresh, enabled = !scanning) {
                 Icon(Icons.Outlined.Refresh, contentDescription = "Rescan dataset")
