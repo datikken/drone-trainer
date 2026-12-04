@@ -1,0 +1,11 @@
+# Ultralytics YOLO dataset config.
+# Reuses the SAME normalized-YOLO dataset as the Darknet backend:
+#   train.txt / valid.txt list image paths; labels are the sibling
+#   dataset/labels/<name>.txt files (Ultralytics derives these by swapping
+#   "images" -> "labels").
+path: /home/kintoki/Documents/drone-trainer/dataset
+train: /home/kintoki/Documents/drone-trainer/dataset/train.txt
+val: /home/kintoki/Documents/drone-trainer/dataset/valid.txt
+nc: 1
+names:
+  - drone

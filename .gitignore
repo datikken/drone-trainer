@@ -1,0 +1,49 @@
+# ---- Python / virtualenv ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv-ultralytics/
+venv/
+
+# ---- Dataset (large binary data — not stored in git) ----
+dataset/
+tmp/
+
+# ---- Model weights & produced results ----
+*.pt
+*.weights
+*.onnx
+*.engine
+runs/
+backup/
+*.cache
+
+# ---- Video files ----
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+*.m4v
+*.mts
+*.m2ts
+
+# ---- Gradle / Kotlin build output ----
+.gradle/
+.gradle-dist/
+build/
+
+# ---- IDE / OS ----
+.idea/*
+!.idea/runConfigurations/
+!.idea/gradle.xml
+!.idea/misc.xml
+!.idea/compiler.xml
+!.idea/kotlinc.xml
+!.idea/codeStyles/
+!.idea/vcs.xml
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

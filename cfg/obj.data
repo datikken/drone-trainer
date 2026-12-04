@@ -1,0 +1,5 @@
+classes = 1
+train = /home/kintoki/Documents/drone-trainer/dataset/train.txt
+valid = /home/kintoki/Documents/drone-trainer/dataset/valid.txt
+names = /home/kintoki/Documents/drone-trainer/cfg/obj.names
+backup = /home/kintoki/Documents/drone-trainer/backup/
