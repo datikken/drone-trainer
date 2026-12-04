@@ -35,30 +35,109 @@ symlink in `~/.local/bin` (on your `$PATH`).
 
 ```bash
 cd /home/kintoki/Documents/drone-trainer/app
-.gradle-dist/../gradle-8.10.2/bin/gradle createDistributable   # rebuilds the bundle
+../.gradle-dist/gradle-8.10.2/bin/gradle createDistributable   # rebuilds the bundle
 # (re)install it:
 rm -rf ~/.local/share/drone-trainer
 cp -r build/compose/binaries/main/app/drone-trainer ~/.local/share/drone-trainer
-ln -sf ~/.local/share/drone-trainer/bin/drone-trainer ~/.local/bin/drone-trainer
+ln -sfn ~/.local/share/drone-trainer/bin/drone-trainer ~/.local/bin/drone-trainer
 ```
 
 ---
 
 ## 2. Using the interface
 
-The window has, top to bottom:
+The window is a **Material 3** Compose Desktop UI that reflows as you resize it:
 
-1. **Model selector** — a dropdown to switch YOLO version / engine.
-2. **Re-train** — runs full training for the selected model, streaming output into the log pane.
-3. **Drop zone** — drag image files here to add them to the dataset (or **Browse images…**).
-4. **dataset counter** — live count of `images / labels`.
-5. **Test row**:
-   - **Test image…** — run the trained model on one image (opens a file picker).
-   - **Validate (mAP)** — score the model on the validation split.
-   - **Realtime (webcam)** — live camera detection with highlighted boxes (press `q` in the camera window to quit).
-6. **Log pane** — live stdout/stderr of whichever command is running.
+| Window width | Layout |
+|---|---|
+| **< 600 dp** (compact) | one scrolling column of cards; the log is pinned underneath |
+| **600–979 dp** (medium) | same column with roomier cards and a taller log |
+| **≥ 980 dp** (expanded) | controls in a fixed left pane, the log fills the right pane |
 
-**Typical workflow:** drop images → pick model → **Re-train** → **Test image…** / **Validate (mAP)** / **Realtime (webcam)**.
+It opens at 1280×840 dp (shrunk to fit smaller monitors; minimum 440×520 dp), follows the system
+light/dark theme on first launch, and remembers your theme toggle afterwards.
+All colours come from the Material 3 colour scheme, so everything stays legible
+in both themes. Long panes get a desktop scrollbar; button rows wrap instead of
+clipping when the window gets narrow.
+
+### Window chrome
+
+1. **Top bar** — drone mark + title, **dataset manager** button, light/dark toggle.
+2. **Status strip** — the current run state, the selected model/backend, and a
+   **Stop** button while a process is running. A thin progress line appears
+   below it during a run.
+3. **Cards**:
+   - **Model & training** — model dropdown and **Re-train** (regenerates the split,
+     trains, writes fresh weights).
+   - **Dataset** — drop zone / **Browse files…**, live image & label counters,
+     an “awaiting label” counter, and **Manage dataset**.
+   - **Evaluate** — **Test image…**, **Validate (mAP)**, **Realtime (webcam)** and
+     the confidence-threshold slider.
+   - **Export** — format picker and **Export** (Ultralytics models only).
+4. **Session log** — streams stdout/stderr of whichever command is running; newest
+   output stays in view, with **Copy** and **Clear**.
+
+**Typical workflow:** drop images → pick model → **Re-train** → **Test image…** /
+**Validate (mAP)** / **Realtime (webcam)**.
+
+### Keyboard
+
+- `Esc` — close the topmost overlay, or leave the dataset manager
+- `Ctrl+D` — switch between the workbench and the dataset manager
+- `Ctrl+T` — toggle light/dark theme
+
+### Dataset manager (`Manage dataset`)
+
+Opens as a full-window screen (not a dialog) over `dataset/images` +
+`dataset/labels`. It scans on a background thread, so the window stays responsive.
+
+| Control | What it does |
+|---|---|
+| Stats strip | totals, train/val split, drone vs background counts, unlabeled count, boxes |
+| Filter chips | **All** / **Drone** / **Background** / **Unlabeled** (with live counts) |
+| Search box | filter by filename; changing filter or query returns to page 1 |
+| **Add images…** | copy images in as *unlabeled*; the main screen then asks has-drone? |
+| **Import HuggingFace** / **Integrate DUT/DVB** / **Re-split** / **Clean orphans** | run the matching script; on narrow windows they collapse into **More scripts ▾** |
+| **Esc** or the back arrow | return to the workbench |
+
+The grid is fully lazy and adaptive: every matching image lives in one grid that
+scrolls continuously (no pagination), tiles narrow on small windows, and the
+column count grows from two to eight as the window widens. Each card shows a
+thumbnail **with the stored box drawn over it**, the train/val tag and the label
+status:
+
+- **Edit** — reopens the box editor with the existing box pre-loaded.
+- **No drone** — turns the image into a negative; asks first when it would erase a box.
+- **Delete** — deletes the image and its label; always asks first.
+
+Actions wrap into icon-only buttons on narrow tiles and labelled buttons on wide
+ones.
+
+Unlabeled images are not seen by training until they get a label (even an empty one), so
+the **Unlabeled** filter is the queue of images still waiting for a decision.
+
+### Labeling overlays
+
+- **Has-drone?** — shows the image and asks *No drone* / *Yes — annotate*.
+- **Box editor** — drag a box over the image, **Reset box** to start over, then
+  **Save box**. The box is stored in normalized YOLO coordinates. It scales the
+  preview to whatever space the window gives it and pre-loads an existing label.
+- **Confirmation** — destructive actions ask first, in a Material dialog-style
+  overlay with the destructive action in the error colour.
+
+`Esc` closes the topmost overlay (or leaves the dataset manager); the scrim also
+closes most overlays. The has-drone? prompt requires a choice.
+
+### Screenshot harness (development)
+
+The UI is covered by an off-screen renderer that draws every screen at several
+window sizes and runs a fast-log stress check:
+
+```bash
+cd app
+../.gradle-dist/gradle-8.10.2/bin/gradle screenshots
+# images -> app/build/screenshots/*.png
+```
 
 ---
 
@@ -255,7 +334,18 @@ pass the matching index.
 
 ```
 drone-trainer/
-├── app/                    Kotlin Compose Desktop app (source + gradle build)
+├── app/                    Compose Desktop app — Material 3, adaptive layout
+│   ├── src/main/kotlin/com/dronetrainer/
+│   │   ├── Main.kt          entry point, window sizing, processes, drag-and-drop
+│   │   ├── AppState.kt      UI state, status tones, modal stack
+│   │   ├── data/            model registry, dataset scanning, image loading
+│   │   ├── ui/Theme.kt      Material 3 light/dark schemes, typography, shapes
+│   │   ├── ui/Adaptive.kt   window size classes and breakpoints
+│   │   ├── ui/Components.kt cards, status pills, drop zone, log pane
+│   │   ├── ui/WorkbenchScreen.kt
+│   │   ├── ui/DatasetScreen.kt
+│   │   └── ui/Overlays.kt   has-drone?, box editor, confirmation
+│   └── src/test/kotlin/     off-screen screenshot + stress harness
 ├── dataset/{images,labels,train.txt,valid.txt}
 ├── cfg/{obj.names,obj.data,data.yaml,yolov3-tiny-drone.cfg}
 ├── scripts/{bootstrap_dataset,integrate_datasets,adopt_dataset,adopt_mavvid,split_train_valid,train,train_ultralytics,test,test_ultralytics}
@@ -280,7 +370,10 @@ drone-trainer/
 - **Darknet (pjreddie) has no `detector map`** — `test.sh --map` uses `detector valid`,
   which runs the valid split and dumps detections to `darknet/results/`. For clean
   mAP numbers use the Ultralytics **Validate** button / `--val`.
-- **App drag-and-drop** uses Compose's `onExternalDrag` (deprecated in Compose 1.7.3;
-  its `Modifier.dragAndDropTarget` replacement isn't fully wired for desktop yet). It
-  works and is suppressed; migrate on a Compose upgrade.
+- **App drag-and-drop** uses an AWT `DropTarget` over the whole window instead of
+  Compose's experimental `onExternalDrag`, which is unreliable on Linux/Wayland. The
+  drop zone is a visual affordance and also opens the file picker.
+- **UI stack** is Compose Desktop 1.7.3 with Material 3 (`compose.material3`); icons
+  are the core Material icon set, and the theme toggle / drone mark are drawn with
+  `Canvas` so the app ships no extra icon or image assets.
 - **First Ultralytics train/val** downloads the model weights (a few MB) on demand.

@@ -1,6 +1,6 @@
 <component name="ProjectRunConfigurationManager">
   <configuration default="false" name="MainKt" type="JetRunConfigurationType" factoryName="Kotlin">
-    <option name="MAIN_CLASS_NAME" value="MainKt" />
+    <option name="MAIN_CLASS_NAME" value="com.dronetrainer.MainKt" />
     <module name="drone-trainer.app.main" />
     <shortenClasspath name="NONE" />
     <option name="VM_PARAMETERS" value="" />

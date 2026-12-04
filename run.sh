@@ -1,1 +1,0 @@
-./app/build/compose/binaries/main/app/drone-trainer/bin/drone-trainer
