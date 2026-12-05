@@ -394,7 +394,7 @@ fun main(args: Array<String>) {
                 initialName = "Night flights",
                 initialDescription = "Thermal and RGB clips from the back garden",
                 onCancel = {},
-                onConfirm = { _, _ -> }
+                onConfirm = { _, _, _ -> }
             )
         }
     }

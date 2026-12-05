@@ -473,13 +473,16 @@ fun DatasetEditorOverlay(
     confirmLabel: String,
     initialName: String = "",
     initialDescription: String = "",
+    initialClassNames: String = "drone",
     onCancel: () -> Unit,
-    onConfirm: (name: String, description: String) -> Unit
+    onConfirm: (name: String, description: String, classNames: List<String>) -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
     var description by remember { mutableStateOf(initialDescription) }
+    var classNames by remember { mutableStateOf(initialClassNames) }
     val focusRequester = remember { FocusRequester() }
     val scheme = MaterialTheme.colorScheme
+    val parsedClassNames = classNames.lines().map(String::trim).filter(String::isNotEmpty)
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
@@ -512,6 +515,14 @@ fun DatasetEditorOverlay(
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = classNames,
+                    onValueChange = { classNames = it },
+                    label = { Text("Classes (one per line)") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -522,8 +533,8 @@ fun DatasetEditorOverlay(
                     }
                     Spacer(Modifier.width(8.dp))
                     Button(
-                        onClick = { onConfirm(name.trim(), description.trim()) },
-                        enabled = name.isNotBlank()
+                        onClick = { onConfirm(name.trim(), description.trim(), parsedClassNames) },
+                        enabled = name.isNotBlank() && parsedClassNames.isNotEmpty()
                     ) {
                         Text(confirmLabel)
                     }

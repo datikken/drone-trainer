@@ -6,6 +6,7 @@
 path: /home/kintoki/Documents/drone-trainer/dataset
 train: /home/kintoki/Documents/drone-trainer/dataset/train.txt
 val: /home/kintoki/Documents/drone-trainer/dataset/valid.txt
-nc: 1
+nc: 2
 names:
   - drone
+  - airplane

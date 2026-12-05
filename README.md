@@ -352,6 +352,11 @@ MAX_BATCHES=100 ./scripts/train.sh yolov3-tiny
 .venv-ultralytics/bin/python scripts/train_ultralytics.py yolov11n --epochs 100
 .venv-ultralytics/bin/python scripts/train_ultralytics.py yolov11n --epochs 100 --imgsz 640 --batch 16
 # any model id from: yolov5n yolov5s yolov8n yolov8s yolov10n yolov11n yolov11s yolov12n yolov12s
+
+# Preflight the selected model, active warehouse dataset, labels, and training dependencies
+.venv-ultralytics/bin/python scripts/verify_training.py yolov11n
+.venv-ultralytics/bin/python scripts/verify_training.py yolov3-tiny
+# add --skip-image-decode for a faster path/label-only scan
 ```
 
 ### 4.3 Test

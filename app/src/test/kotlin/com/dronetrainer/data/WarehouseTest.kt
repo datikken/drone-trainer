@@ -153,6 +153,50 @@ class WarehouseTest {
     }
 
     @Test
+    fun `active warehouse dataset syncs paths and classes to ultralytics config`() {
+        val dataYaml = File(project, "cfg/data.yaml").apply {
+            parentFile.mkdirs()
+            writeText(
+                """
+                nc: 2
+                names:
+                  - drone,airplane
+                """.trimIndent()
+            )
+        }
+        val first = warehouse.createDataset("Drone and airplane")
+
+        assertEquals(listOf("drone", "airplane"), first.classNames)
+        warehouse.activate(first.id)
+
+        var config = dataYaml.readText()
+        assertTrue(config.contains("path: '${first.dir.absolutePath}'"))
+        assertTrue(config.contains("train: '${first.trainFile.absolutePath}'"))
+        assertTrue(config.contains("val: '${first.validFile.absolutePath}'"))
+        assertTrue(config.contains("nc: 2"))
+        assertTrue(config.contains("  - 'drone'"))
+        assertTrue(config.contains("  - 'airplane'"))
+
+        warehouse.updateDataset(
+            first.id,
+            first.name,
+            first.description,
+            listOf("drone", "airplane", "bird")
+        )
+        config = dataYaml.readText()
+        assertTrue(config.contains("nc: 3"))
+        assertTrue(config.contains("  - 'bird'"))
+
+        val second = warehouse.createDataset("Drone only", classNames = listOf("drone"))
+        warehouse.activate(second.id)
+        config = dataYaml.readText()
+        assertTrue(config.contains("path: '${second.dir.absolutePath}'"))
+        assertTrue(config.contains("nc: 1"))
+        assertTrue(config.contains("  - 'drone'"))
+        assertFalse(config.contains("  - 'airplane'"))
+    }
+
+    @Test
     fun `activation refuses to clobber a real dataset directory`() {
         val dataset = warehouse.createDataset("Guarded")
         val images = File(project, "dataset/images").apply { mkdirs() }

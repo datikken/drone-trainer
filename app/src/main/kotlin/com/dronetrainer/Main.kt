@@ -1026,18 +1026,21 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
                 confirmLabel = editor.confirmLabel,
                 initialName = editor.existing?.name ?: "",
                 initialDescription = editor.existing?.description ?: "",
+                initialClassNames = (
+                    editor.existing?.classNames ?: activeWarehouseDataset?.classNames ?: listOf("drone")
+                ).joinToString("\n"),
                 onCancel = { datasetEditor = null },
-                onConfirm = { name, description ->
+                onConfirm = { name, description, classNames ->
                     val existing = editor.existing
                     datasetEditor = null
                     scope.launch(Dispatchers.IO) {
                         runCatching {
                             if (existing == null) {
-                                val created = WAREHOUSE.createDataset(name, description)
+                                val created = WAREHOUSE.createDataset(name, description, classNames)
                                 if (!state.busy) WAREHOUSE.activate(created.id)
                                 created to true
                             } else {
-                                WAREHOUSE.updateDataset(existing.id, name, description) to false
+                                WAREHOUSE.updateDataset(existing.id, name, description, classNames) to false
                             }
                         }.onSuccess { (dataset, isNew) ->
                             withContext(Dispatchers.Main) {

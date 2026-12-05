@@ -18,7 +18,8 @@ data class WarehouseDataset(
     val description: String,
     val createdAt: Long,
     val updatedAt: Long,
-    val dir: File
+    val dir: File,
+    val classNames: List<String> = listOf("drone")
 ) {
     val imagesDir: File get() = File(dir, "images")
     val labelsDir: File get() = File(dir, "labels")
@@ -77,6 +78,7 @@ class Warehouse(
     private val stateFile: File = File(root, "state.properties")
     private val migrationFlag: File = File(root, ".migration-in-progress")
     private val mountDir: File = File(projectRoot, "dataset")
+    private val dataYamlFile: File = File(projectRoot, "cfg/data.yaml")
 
     // -----------------------------------------------------------------------
     // Layout & bootstrap
@@ -135,7 +137,8 @@ class Warehouse(
             name = "Drone dataset",
             description = "Imported from the original dataset/ folder",
             createdAt = now,
-            updatedAt = now
+            updatedAt = now,
+            classNames = classNamesFromDataYaml()
         )
 
         moveIntoPlace(legacyImages, File(dir, "images"))
@@ -182,7 +185,11 @@ class Warehouse(
     // -----------------------------------------------------------------------
 
     @Synchronized
-    fun createDataset(name: String, description: String = ""): WarehouseDataset {
+    fun createDataset(
+        name: String,
+        description: String = "",
+        classNames: List<String>? = null
+    ): WarehouseDataset {
         ensureLayout()
         val cleanName = name.trim().ifEmpty { "Untitled dataset" }
         val id = uniqueId(slugify(cleanName))
@@ -193,23 +200,35 @@ class Warehouse(
         File(dir, "train.txt").writeText("")
         File(dir, "valid.txt").writeText("")
         val now = System.currentTimeMillis()
-        writeDatasetMeta(dir, id, cleanName, description.trim(), now, now)
+        writeDatasetMeta(
+            dir, id, cleanName, description.trim(), now, now,
+            normalizeClassNames(classNames ?: defaultClassNames())
+        )
         return readDataset(dir) ?: throw WarehouseException("Could not create dataset")
     }
 
     @Synchronized
-    fun updateDataset(id: String, name: String, description: String): WarehouseDataset {
+    fun updateDataset(
+        id: String,
+        name: String,
+        description: String,
+        classNames: List<String>? = null
+    ): WarehouseDataset {
         val dataset = findDataset(id) ?: throw WarehouseException("Dataset not found: $id")
         val cleanName = name.trim().ifEmpty { dataset.name }
+        val updatedClassNames = normalizeClassNames(classNames ?: dataset.classNames)
         writeDatasetMeta(
             dir = dataset.dir,
             id = dataset.id,
             name = cleanName,
             description = description.trim(),
             createdAt = dataset.createdAt,
-            updatedAt = System.currentTimeMillis()
+            updatedAt = System.currentTimeMillis(),
+            classNames = updatedClassNames
         )
-        return readDataset(dataset.dir) ?: dataset
+        val updated = readDataset(dataset.dir) ?: dataset
+        if (readActiveId() == id) syncDataYaml(updated)
+        return updated
     }
 
     /**
@@ -295,6 +314,16 @@ class Warehouse(
                 )
             }
         }
+        writeDatasetMeta(
+            dir = dataset.dir,
+            id = dataset.id,
+            name = dataset.name,
+            description = dataset.description,
+            createdAt = dataset.createdAt,
+            updatedAt = dataset.updatedAt,
+            classNames = normalizeClassNames(dataset.classNames)
+        )
+        syncDataYaml(dataset)
         writeActiveId(dataset.id)
     }
 
@@ -450,13 +479,24 @@ class Warehouse(
         if (!metaFile.isFile) return null
         val properties = Properties()
         runCatching { FileInputStream(metaFile).use { properties.load(it) } }.getOrNull() ?: return null
+        val classNames = properties.stringPropertyNames()
+            .mapNotNull { key ->
+                Regex("^class\\.(\\d+)$").matchEntire(key)
+                    ?.groupValues?.get(1)?.toIntOrNull()?.let { index ->
+                        index to properties.getProperty(key)
+                    }
+            }
+            .sortedBy { it.first }
+            .map { it.second }
+            .ifEmpty { classNamesFromDataYaml() }
         return WarehouseDataset(
             id = properties.getProperty("id") ?: dir.name,
             name = properties.getProperty("name") ?: dir.name,
             description = properties.getProperty("description") ?: "",
             createdAt = properties.getProperty("createdAt")?.toLongOrNull() ?: dir.lastModified(),
             updatedAt = properties.getProperty("updatedAt")?.toLongOrNull() ?: dir.lastModified(),
-            dir = dir
+            dir = dir,
+            classNames = classNames
         )
     }
 
@@ -466,7 +506,8 @@ class Warehouse(
         name: String,
         description: String,
         createdAt: Long,
-        updatedAt: Long
+        updatedAt: Long,
+        classNames: List<String>
     ) {
         val properties = Properties().apply {
             setProperty("id", id)
@@ -474,9 +515,87 @@ class Warehouse(
             setProperty("description", description)
             setProperty("createdAt", createdAt.toString())
             setProperty("updatedAt", updatedAt.toString())
+            setProperty("classCount", classNames.size.toString())
+            classNames.forEachIndexed { index, className ->
+                setProperty("class.$index", className)
+            }
         }
         FileOutputStream(File(dir, "meta.properties")).use { properties.store(it, null) }
     }
+
+    private fun defaultClassNames(): List<String> =
+        activeDataset()?.classNames ?: classNamesFromDataYaml()
+
+    private fun normalizeClassNames(classNames: List<String>): List<String> {
+        val normalized = classNames.map(String::trim).filter(String::isNotEmpty)
+        if (normalized.isEmpty()) throw WarehouseException("At least one class name is required")
+        if (normalized.map(String::lowercase).distinct().size != normalized.size) {
+            throw WarehouseException("Class names must be unique")
+        }
+        return normalized
+    }
+
+    private fun classNamesFromDataYaml(): List<String> {
+        if (!dataYamlFile.isFile) return listOf("drone")
+        val lines = runCatching { dataYamlFile.readLines() }.getOrNull() ?: return listOf("drone")
+        val classCount = lines.firstNotNullOfOrNull { line ->
+            Regex("^\\s*nc:\\s*(\\d+)\\s*$").matchEntire(line)
+                ?.groupValues?.get(1)?.toIntOrNull()
+        }
+        val namesLine = lines.indexOfFirst { it.trimStart().startsWith("names:") }
+        if (namesLine < 0) return listOf("drone")
+        val inline = lines[namesLine].substringAfter("names:").trim()
+        val values = if (inline.startsWith("[") && inline.endsWith("]")) {
+            inline.removePrefix("[").removeSuffix("]").split(',')
+        } else {
+            lines.drop(namesLine + 1)
+                .takeWhile { it.isBlank() || it.first().isWhitespace() }
+                .mapNotNull { line ->
+                    Regex("^\\s*-\\s*(.+?)\\s*$").matchEntire(line)?.groupValues?.get(1)
+                }
+        }.map { it.trim().removeSurrounding("'").removeSurrounding("\"").trim() }
+            .filter(String::isNotEmpty)
+
+        val expanded = if (classCount != null && values.size == 1 && classCount > 1) {
+            values.single().split(',').map(String::trim).filter(String::isNotEmpty)
+        } else {
+            values
+        }
+        return expanded.ifEmpty { listOf("drone") }
+    }
+
+    private fun syncDataYaml(dataset: WarehouseDataset) {
+        val classNames = normalizeClassNames(dataset.classNames)
+        val content = buildString {
+            appendLine("path: ${yamlScalar(dataset.dir.absoluteFile.normalize().path)}")
+            appendLine("train: ${yamlScalar(dataset.trainFile.absoluteFile.normalize().path)}")
+            appendLine("val: ${yamlScalar(dataset.validFile.absoluteFile.normalize().path)}")
+            appendLine("nc: ${classNames.size}")
+            appendLine("names:")
+            classNames.forEach { appendLine("  - ${yamlScalar(it)}") }
+        }
+        val configDir = dataYamlFile.parentFile
+        configDir.mkdirs()
+        val temp = Files.createTempFile(configDir.toPath(), ".data-", ".tmp")
+        try {
+            temp.toFile().writeText(content)
+            try {
+                Files.move(
+                    temp,
+                    dataYamlFile.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp, dataYamlFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
+
+    private fun yamlScalar(value: String): String =
+        "'${value.replace("'", "''")}'"
 
     private fun readActiveId(): String? {
         if (!stateFile.isFile) return null
