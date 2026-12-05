@@ -89,6 +89,7 @@ data class WorkbenchActions(
     val onManageDataset: () -> Unit = {},
     val onOpenWarehouse: () -> Unit = {},
     val onTestImage: () -> Unit = {},
+    val onTestVideo: () -> Unit = {},
     val onValidate: () -> Unit = {},
     val onRealtime: () -> Unit = {},
     val onStop: () -> Unit = {},
@@ -555,6 +556,15 @@ private fun EvaluateCard(state: TrainerUiState, compact: Boolean, actions: Workb
                 Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(17.dp))
                 Spacer(Modifier.width(7.dp))
                 Text("Test image…")
+            }
+            OutlinedButton(
+                onClick = actions.onTestVideo,
+                enabled = !state.busy,
+                modifier = Modifier.heightIn(min = 42.dp)
+            ) {
+                Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(7.dp))
+                Text("Test video…")
             }
             OutlinedButton(
                 onClick = actions.onValidate,

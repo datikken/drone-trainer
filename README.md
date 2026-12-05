@@ -114,13 +114,13 @@ clipping when the window gets narrow.
    - **Dataset** — the active dataset name, drop zone / **Browse files…** (opens
      the in-app picker), live image & label counters, an “awaiting label”
      counter, **Manage images** and **Warehouse** buttons.
-   - **Evaluate** — **Test image…**, **Validate (mAP)**, **Realtime (webcam)** and
+   - **Evaluate** — **Test image…**, **Test video…**, **Validate (mAP)**, **Realtime (webcam)** and
      the confidence-threshold slider.
    - **Export** — format picker and **Export** (Ultralytics models only).
 4. **Session log** — streams stdout/stderr of whichever command is running; newest
    output stays in view, with **Copy** and **Clear**.
 
-**Typical workflow:** drop images → pick model → **Re-train** → **Test image…** /
+**Typical workflow:** drop images → pick model → **Re-train** → **Test image…** / **Test video…** /
 **Validate (mAP)** / **Realtime (webcam)**.
 
 ### Keyboard
@@ -179,7 +179,7 @@ closes most overlays. The has-drone? prompt requires a choice.
 
 ### File picker
 
-**Browse files…**, **Add images…** and **Test image…** open an in-app chooser
+**Browse files…**, **Add images…**, **Test image…** and **Test video…** open an in-app chooser
 instead of a native dialog, so it follows the window theme and reflows with it:
 
 - breadcrumb path bar with parent / refresh buttons, plus a **Places** sidebar

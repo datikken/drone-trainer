@@ -241,4 +241,15 @@ class WarehouseTest {
             warehouse.archiveWeights("yolov11n", null, File(project, "missing.pt"))
         }
     }
+
+    @Test
+    fun `processed video is stored and listed`() {
+        val source = File(project, "test.mp4").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+
+        val stored = warehouse.saveProcessedImage(source, "yolov11n", "drone-flight.mp4")
+
+        assertTrue(stored.isFile)
+        assertEquals("mp4", stored.extension)
+        assertTrue(warehouse.listProcessedImages().contains(stored))
+    }
 }

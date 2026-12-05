@@ -106,17 +106,49 @@ def main():
             print(f">> video not found: {args.video}")
             return 1
         print(f">> running {args.model} on {args.video} (conf={args.conf}) ...")
-        model.predict(
+        out = args.out or os.path.join(
+            ROOT, "runs", f"{args.model}-video",
+            os.path.basename(args.video)
+        )
+        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+        cap = cv2.VideoCapture(args.video)
+        if not cap.isOpened():
+            print(f">> cannot open video: {args.video}", file=sys.stderr)
+            return 1
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        if not fps or fps <= 0:
+            fps = 30.0
+        if width <= 0 or height <= 0:
+            cap.release()
+            print(f">> cannot read video dimensions: {args.video}", file=sys.stderr)
+            return 1
+
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        writer = cv2.VideoWriter(out, fourcc, fps, (width, height))
+        if not writer.isOpened():
+            cap.release()
+            print(f">> failed to open output video: {out}", file=sys.stderr)
+            return 1
+        cap.release()
+
+        frame_count = 0
+        for result in model.predict(
             source=args.video,
             imgsz=args.imgsz,
             conf=args.conf,
-            save=True,
-            project=os.path.join(ROOT, "runs"),
-            name=f"{args.model}-video",
-            exist_ok=True,
-        )
-        out_dir = os.path.join(ROOT, "runs", f"{args.model}-video")
-        print(f">> annotated video saved to {out_dir}")
+            save=False,
+            stream=True,
+        ):
+            frame_count += 1
+            writer.write(result.plot())
+        writer.release()
+        if frame_count == 0 or not os.path.isfile(out) or os.path.getsize(out) == 0:
+            print(f">> video test produced no usable frames: {out}", file=sys.stderr)
+            return 1
+        print(f">> processed {frame_count} frames")
+        print(f">> annotated video saved to {out}")
         return 0
 
     if args.image:

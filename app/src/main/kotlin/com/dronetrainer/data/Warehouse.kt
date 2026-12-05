@@ -460,7 +460,9 @@ class Warehouse(
     /** Lists all processed/annotated test images stored in `warehouse/processed/`. */
     fun listProcessedImages(): List<File> {
         if (!processedDir.isDirectory) return emptyList()
-        return processedDir.listFiles { f -> f.isFile && f.extension.lowercase() in IMAGE_EXTS }
+        return processedDir.listFiles { f ->
+            f.isFile && f.extension.lowercase() in (IMAGE_EXTS + VIDEO_EXTS)
+        }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
     }

@@ -49,12 +49,21 @@ OUT=""
 
 if [ "${3:-}" = "--out" ] && [ -n "${4:-}" ]; then
   OUT="$(readlink -f "${4}")"
+elif [ "${4:-}" = "--out" ] && [ -n "${5:-}" ]; then
+  OUT="$(readlink -f "${5}")"
 fi
 
 if [ "$ACTION" = "--map" ]; then
   MODE="map"
 elif [ "$ACTION" = "--stream" ]; then
   MODE="stream"
+elif [ "$ACTION" = "--video" ]; then
+  if [ -z "${3:-}" ] || [ ! -f "${3}" ]; then
+    echo "Usage: $0 <model> --video VIDEO [--out OUT.mp4]" >&2
+    exit 1
+  fi
+  MODE="video"
+  IMG="$(readlink -f "${3}")"
 elif [ -n "$ACTION" ] && [ -f "$ACTION" ]; then
   MODE="test"
   IMG="$(readlink -f "$ACTION")"
@@ -77,6 +86,16 @@ elif [ "$MODE" = "test" ]; then
     cp "$DARKNET_DIR/predictions.jpg" "$OUT_DEST"
     echo ">> annotated image saved to $OUT_DEST"
   fi
+elif [ "$MODE" = "video" ]; then
+  OUT_DEST="${OUT:-$ROOT/runs/darknet-predict/video.mp4}"
+  mkdir -p "$(dirname "$OUT_DEST")"
+  cd "$DARKNET_DIR"
+  "$DARKNET" detector demo "$OBJ_DATA" "$DRONE_CFG" "$WEIGHTS" "$IMG" -thresh "$THRESH" -out_filename "$OUT_DEST"
+  if [ ! -f "$OUT_DEST" ] || [ ! -s "$OUT_DEST" ]; then
+    echo ">> Darknet did not produce an annotated video at $OUT_DEST" >&2
+    exit 1
+  fi
+  echo ">> annotated video saved to $OUT_DEST"
 else
   # realtime webcam via the OpenCV helper (built by webcam_detect.sh)
   WEBDET="$DARKNET_DIR/webcam_detect"

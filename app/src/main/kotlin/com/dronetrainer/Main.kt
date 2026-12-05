@@ -650,6 +650,59 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
         }
     }
 
+    fun runTestVideo(model: ModelDef) {
+        runPreflight(model, clearLog = true) {
+            pickFiles(
+                title = "Choose a video to test",
+                extensions = VIDEO_EXTS.sorted().toTypedArray(),
+                multi = false,
+                confirmVerb = "Test"
+            ) { picked ->
+                val video = picked.firstOrNull() ?: return@pickFiles
+                val tempOut = File(PROJECT_ROOT, "runs/test_predict_temp.mp4")
+                tempOut.delete()
+
+                val command = when (model.backend) {
+                    Backend.DARKNET ->
+                        listOf(
+                            "bash", "scripts/test.sh", model.id,
+                            "--video", video.absolutePath,
+                            "--out", tempOut.absolutePath
+                        )
+                    Backend.ULTRALYTICS ->
+                        listOf(
+                            ".venv-ultralytics/bin/python", "scripts/test_ultralytics.py",
+                            model.id, "--video", video.absolutePath,
+                            "--conf", state.conf.toString(),
+                            "--out", tempOut.absolutePath
+                        )
+                }
+
+                launchProcess(
+                    command = command,
+                    statusLabel = "Testing ${model.id} on video…",
+                    clearLog = true,
+                    onSuccess = {
+                        if (tempOut.isFile && tempOut.length() > 0L) {
+                            runCatching {
+                                WAREHOUSE.saveProcessedImage(tempOut, model.id, video.name)
+                            }.onSuccess { warehouseFile ->
+                                appendLog(">>> annotated video stored in warehouse: ${warehouseFile.absolutePath}")
+                                warehouseRefreshKey++
+                            }.onFailure { error ->
+                                appendLog(">>> failed to store processed video: ${error.message}")
+                                state.setStatus("Processed video could not be stored", StatusTone.ERROR)
+                            }
+                        } else {
+                            appendLog(">>> annotated video was not produced")
+                            state.setStatus("Detection output video was not produced", StatusTone.ERROR)
+                        }
+                    }
+                )
+            }
+        }
+    }
+
     fun runValidate(model: ModelDef) {
         runPreflight(model, clearLog = true) {
             val command = when (model.backend) {
@@ -841,6 +894,7 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
             state.screen = AppScreen.WAREHOUSE
         },
         onTestImage = { runTestImage(state.selectedModel) },
+        onTestVideo = { runTestVideo(state.selectedModel) },
         onValidate = { runValidate(state.selectedModel) },
         onRealtime = { runRealtime(state.selectedModel) },
         onStop = { stopProcess() },
