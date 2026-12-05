@@ -278,6 +278,75 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
         state.appendLog(line)
     }
 
+    fun runPreflight(model: ModelDef, clearLog: Boolean = true, onPassed: (() -> Unit)? = null) {
+        if (state.busy) return
+
+        state.busy = true
+        state.stopping = false
+        state.preflightReady = false
+        state.preflightPassed = false
+        state.preflightMessage = "Checking ${model.id} and the active dataset…"
+        state.setStatus("Running preflight…", StatusTone.INFO)
+        if (clearLog) state.clearLog()
+        appendLog(">>> validating ${model.id} against the active warehouse dataset")
+
+        scope.launch(Dispatchers.IO) {
+            var proc: Process? = null
+            var passed = false
+            val failures = mutableListOf<String>()
+            try {
+                val python = File(PROJECT_ROOT, ".venv-ultralytics/bin/python")
+                val executable = if (python.isFile) python.absolutePath else "python3"
+                val command = listOf(
+                    executable,
+                    "scripts/verify_training.py",
+                    model.id,
+                    "--skip-image-decode"
+                )
+                appendLog(">>> " + command.joinToString(" "))
+                val builder = ProcessBuilder(command)
+                    .directory(PROJECT_ROOT)
+                    .redirectErrorStream(true)
+                proc = builder.start()
+                runningProc = proc
+                proc.inputStream.bufferedReader().forEachLine { line ->
+                    appendLog(line)
+                    if (line.startsWith("[FAIL]")) failures.add(line.removePrefix("[FAIL]").trim())
+                }
+                val code = proc.waitFor()
+                passed = code == 0
+                withContext(Dispatchers.Main) {
+                    state.preflightReady = true
+                    state.preflightPassed = passed
+                    if (passed) {
+                        state.preflightMessage = "Preflight passed. This is ready to run."
+                        state.setStatus("Preflight passed", StatusTone.SUCCESS)
+                    } else {
+                        val first = failures.firstOrNull() ?: "training preflight reported failures"
+                        state.preflightMessage = "Preflight failed: $first"
+                        state.setStatus("Preflight failed", StatusTone.ERROR)
+                    }
+                }
+            } catch (error: Exception) {
+                val message = error.message ?: error.javaClass.simpleName
+                appendLog(">>> preflight error: $message")
+                withContext(Dispatchers.Main) {
+                    state.preflightReady = true
+                    state.preflightPassed = false
+                    state.preflightMessage = "Preflight failed: $message"
+                    state.setStatus("Preflight failed", StatusTone.ERROR)
+                }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    if (runningProc === proc) runningProc = null
+                    state.stopping = false
+                    state.busy = false
+                    if (passed) onPassed?.invoke()
+                }
+            }
+        }
+    }
+
     /** App-side switch after the warehouse has mounted a dataset. */
     fun switchActiveDataset(dataset: WarehouseDataset, openImages: Boolean) {
         useDataset(dataset)
@@ -313,6 +382,7 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
                         switchActiveDataset(dataset, openImages)
                         warehouseMessage = "Activated \"${dataset.name}\"."
                         warehouseRefreshKey++
+                        runPreflight(state.selectedModel, clearLog = false)
                     }
                 }
                 .onFailure { error ->
@@ -466,35 +536,37 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
     }
 
     fun runTraining(model: ModelDef) {
-        val command = when (model.backend) {
-            Backend.DARKNET ->
-                listOf("bash", "scripts/train.sh", model.id)
-            Backend.ULTRALYTICS ->
-                listOf(".venv-ultralytics/bin/python", "scripts/train_ultralytics.py", model.id)
-        }
-        val datasetAtStart = ACTIVE_DATASET
-        launchProcess(command, "Training ${model.id}…", clearLog = true) {
+        runPreflight(model, clearLog = true) {
+            val command = when (model.backend) {
+                Backend.DARKNET ->
+                    listOf("bash", "scripts/train.sh", model.id)
+                Backend.ULTRALYTICS ->
+                    listOf(".venv-ultralytics/bin/python", "scripts/train_ultralytics.py", model.id)
+            }
+            val datasetAtStart = ACTIVE_DATASET
+            launchProcess(command, "Training ${model.id}…", clearLog = true) {
             // Archive the freshly trained weights in the warehouse, tagged with
             // the dataset that was mounted when the run started.
-            val weights = when (model.backend) {
-                Backend.DARKNET -> File(PROJECT_ROOT, "backup/${model.id}-drone_final.weights")
-                Backend.ULTRALYTICS -> File(PROJECT_ROOT, "runs/${model.id}/weights/best.pt")
-            }
-            if (!weights.isFile) {
-                appendLog(">>> weights not found at ${weights.absolutePath}; nothing archived")
-            } else {
-                runCatching {
-                    WAREHOUSE.archiveWeights(
-                        model = model.id,
-                        dataset = datasetAtStart,
-                        source = weights,
-                        note = "Trained in Drone Trainer"
-                    )
-                }.onSuccess { artifact ->
-                    appendLog(">>> weights archived: ${artifact.file.absolutePath}")
-                    warehouseRefreshKey++
-                }.onFailure { error ->
-                    appendLog(">>> weights archive failed: ${error.message}")
+                val weights = when (model.backend) {
+                    Backend.DARKNET -> File(PROJECT_ROOT, "backup/${model.id}-drone_final.weights")
+                    Backend.ULTRALYTICS -> File(PROJECT_ROOT, "runs/${model.id}/weights/best.pt")
+                }
+                if (!weights.isFile) {
+                    appendLog(">>> weights not found at ${weights.absolutePath}; nothing archived")
+                } else {
+                    runCatching {
+                        WAREHOUSE.archiveWeights(
+                            model = model.id,
+                            dataset = datasetAtStart,
+                            source = weights,
+                            note = "Trained in Drone Trainer"
+                        )
+                    }.onSuccess { artifact ->
+                        appendLog(">>> weights archived: ${artifact.file.absolutePath}")
+                        warehouseRefreshKey++
+                    }.onFailure { error ->
+                        appendLog(">>> weights archive failed: ${error.message}")
+                    }
                 }
             }
         }
@@ -565,59 +637,68 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
     }
 
     fun runTestImage(model: ModelDef) {
-        pickFiles(
-            title = "Choose an image to test",
-            extensions = arrayOf("jpg", "jpeg", "png", "bmp", "webp"),
-            multi = false,
-            confirmVerb = "Test"
-        ) { picked ->
-            val image = picked.firstOrNull() ?: return@pickFiles
-            startTestImage(model, image)
+        runPreflight(model, clearLog = true) {
+            pickFiles(
+                title = "Choose an image to test",
+                extensions = arrayOf("jpg", "jpeg", "png", "bmp", "webp"),
+                multi = false,
+                confirmVerb = "Test"
+            ) { picked ->
+                val image = picked.firstOrNull() ?: return@pickFiles
+                startTestImage(model, image)
+            }
         }
     }
 
     fun runValidate(model: ModelDef) {
-        val command = when (model.backend) {
-            Backend.DARKNET ->
-                listOf("bash", "scripts/test.sh", model.id, "--map")
-            Backend.ULTRALYTICS ->
-                listOf(".venv-ultralytics/bin/python", "scripts/test_ultralytics.py", model.id, "--val")
+        runPreflight(model, clearLog = true) {
+            val command = when (model.backend) {
+                Backend.DARKNET ->
+                    listOf("bash", "scripts/test.sh", model.id, "--map")
+                Backend.ULTRALYTICS ->
+                    listOf(".venv-ultralytics/bin/python", "scripts/test_ultralytics.py", model.id, "--val")
+            }
+            launchProcess(command, "Validating ${model.id}…", clearLog = true)
         }
-        launchProcess(command, "Validating ${model.id}…", clearLog = true)
     }
 
     fun runRealtime(model: ModelDef) {
-        val command = when (model.backend) {
-            Backend.DARKNET ->
-                listOf("bash", "scripts/test.sh", model.id, "--stream")
-            Backend.ULTRALYTICS ->
-                listOf(
-                    ".venv-ultralytics/bin/python", "scripts/test_ultralytics.py",
-                    model.id, "--stream", "--conf", state.conf.toString()
-                )
+        runPreflight(model, clearLog = true) {
+            val command = when (model.backend) {
+                Backend.DARKNET ->
+                    listOf("bash", "scripts/test.sh", model.id, "--stream")
+                Backend.ULTRALYTICS ->
+                    listOf(
+                        ".venv-ultralytics/bin/python", "scripts/test_ultralytics.py",
+                        model.id, "--stream", "--conf", state.conf.toString()
+                    )
+            }
+            val env = if (model.backend == Backend.DARKNET) {
+                mapOf("THRESH" to state.conf.toString())
+            } else {
+                emptyMap()
+            }
+            launchProcess(
+                command,
+                "Streaming ${model.id} (conf=${"%.2f".format(state.conf)})…",
+                clearLog = true,
+                env = env
+            )
         }
-        val env = if (model.backend == Backend.DARKNET) {
-            mapOf("THRESH" to state.conf.toString())
-        } else {
-            emptyMap()
-        }
-        launchProcess(
-            command,
-            "Streaming ${model.id} (conf=${"%.2f".format(state.conf)})…",
-            clearLog = true,
-            env = env
-        )
     }
 
     fun runExport() {
-        launchProcess(
-            listOf(
-                ".venv-ultralytics/bin/python", "scripts/export_model.py",
-                state.selectedModel.id, "--format", state.exportFormat
-            ),
-            "Exporting ${state.selectedModel.id} → ${state.exportFormat}…",
-            clearLog = true
-        )
+        val model = state.selectedModel
+        runPreflight(model, clearLog = true) {
+            launchProcess(
+                listOf(
+                    ".venv-ultralytics/bin/python", "scripts/export_model.py",
+                    model.id, "--format", state.exportFormat
+                ),
+                "Exporting ${model.id} → ${state.exportFormat}…",
+                clearLog = true
+            )
+        }
     }
 
     fun stopProcess() {
@@ -739,8 +820,15 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
         null
     }
 
+    LaunchedEffect(Unit) {
+        runPreflight(state.selectedModel, clearLog = true)
+    }
+
     val workbenchActions = WorkbenchActions(
-        onSelectModel = { state.selectedModel = it },
+        onSelectModel = {
+            state.selectedModel = it
+            runPreflight(it, clearLog = false)
+        },
         onTrain = { runTraining(state.selectedModel) },
         onBrowse = { browseAndEnqueue() },
         onManageDataset = {
@@ -1058,6 +1146,7 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
                                     warehouseMessage = "Saved “${dataset.name}”."
                                 }
                                 warehouseRefreshKey++
+                                runPreflight(state.selectedModel, clearLog = false)
                             }
                         }.onFailure { error ->
                             withContext(Dispatchers.Main) {

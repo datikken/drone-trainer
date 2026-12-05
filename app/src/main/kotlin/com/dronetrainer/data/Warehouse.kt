@@ -79,6 +79,9 @@ class Warehouse(
     private val migrationFlag: File = File(root, ".migration-in-progress")
     private val mountDir: File = File(projectRoot, "dataset")
     private val dataYamlFile: File = File(projectRoot, "cfg/data.yaml")
+    private val darknetDataFile: File = File(projectRoot, "cfg/obj.data")
+    private val darknetNamesFile: File = File(projectRoot, "cfg/obj.names")
+    private val darknetConfigFile: File = File(projectRoot, "cfg/yolov3-tiny-drone.cfg")
 
     // -----------------------------------------------------------------------
     // Layout & bootstrap
@@ -227,7 +230,7 @@ class Warehouse(
             classNames = updatedClassNames
         )
         val updated = readDataset(dataset.dir) ?: dataset
-        if (readActiveId() == id) syncDataYaml(updated)
+        if (readActiveId() == id) syncDatasetConfiguration(updated)
         return updated
     }
 
@@ -323,7 +326,7 @@ class Warehouse(
             updatedAt = dataset.updatedAt,
             classNames = normalizeClassNames(dataset.classNames)
         )
-        syncDataYaml(dataset)
+        syncDatasetConfiguration(dataset)
         writeActiveId(dataset.id)
     }
 
@@ -592,6 +595,57 @@ class Warehouse(
         } finally {
             Files.deleteIfExists(temp)
         }
+    }
+
+    private fun syncDatasetConfiguration(dataset: WarehouseDataset) {
+        syncDataYaml(dataset)
+        syncDarknetConfiguration(dataset)
+    }
+
+    private fun syncDarknetConfiguration(dataset: WarehouseDataset) {
+        val classNames = normalizeClassNames(dataset.classNames)
+        val dataDir = darknetDataFile.parentFile
+        dataDir.mkdirs()
+
+        darknetNamesFile.writeText(classNames.joinToString("\n", postfix = "\n"))
+        darknetDataFile.writeText(
+            buildString {
+                appendLine("classes = ${classNames.size}")
+                appendLine("train = ${dataset.trainFile.absoluteFile.normalize().path}")
+                appendLine("valid = ${dataset.validFile.absoluteFile.normalize().path}")
+                appendLine("names = ${darknetNamesFile.absoluteFile.normalize().path}")
+                appendLine("backup = ${File(projectRoot, "backup").absoluteFile.normalize().path}/")
+            }
+        )
+
+        if (!darknetConfigFile.isFile) return
+        val lines = darknetConfigFile.readLines().toMutableList()
+        var section = ""
+        var inYolo = false
+        var latestConvolutionalFiltersIndex: Int? = null
+        for (index in lines.indices) {
+            val header = Regex("^\\s*\\[([^]]+)]\\s*$").matchEntire(lines[index])
+            if (header != null) {
+                section = header.groupValues[1].trim().lowercase()
+                inYolo = section == "yolo"
+                if (inYolo) {
+                    latestConvolutionalFiltersIndex?.let { filtersIndex ->
+                        lines[filtersIndex] = "filters=${(classNames.size + 5) * 3}"
+                    }
+                    latestConvolutionalFiltersIndex = null
+                }
+                continue
+            }
+
+            val assignment = Regex("^\\s*([^=]+?)\\s*=.*$").matchEntire(lines[index]) ?: continue
+            val key = assignment.groupValues[1].trim().lowercase()
+            if (inYolo && key == "classes") {
+                lines[index] = "classes=${classNames.size}"
+            } else if (section == "convolutional" && key == "filters") {
+                latestConvolutionalFiltersIndex = index
+            }
+        }
+        darknetConfigFile.writeText(lines.joinToString("\n", postfix = "\n"))
     }
 
     private fun yamlScalar(value: String): String =

@@ -83,6 +83,11 @@ class TrainerUiState(
     var busy by mutableStateOf(false)
     var stopping by mutableStateOf(false)
 
+    /** Result of the training-data and model preflight for the active UI selection. */
+    var preflightReady by mutableStateOf(false)
+    var preflightPassed by mutableStateOf(false)
+    var preflightMessage by mutableStateOf("Checking active dataset…")
+
     var conf by mutableStateOf(0.25f)
     var exportFormat by mutableStateOf("onnx")
 

@@ -483,6 +483,16 @@ fun DatasetEditorOverlay(
     val focusRequester = remember { FocusRequester() }
     val scheme = MaterialTheme.colorScheme
     val parsedClassNames = classNames.lines().map(String::trim).filter(String::isNotEmpty)
+    val duplicateClassNames = parsedClassNames
+        .groupingBy { it.lowercase() }
+        .eachCount()
+        .filterValues { it > 1 }
+        .keys
+    val classNameError = when {
+        parsedClassNames.isEmpty() -> "Enter at least one class name."
+        duplicateClassNames.isNotEmpty() -> "Class names must be unique."
+        else -> null
+    }
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
@@ -519,10 +529,18 @@ fun DatasetEditorOverlay(
                     value = classNames,
                     onValueChange = { classNames = it },
                     label = { Text("Classes (one per line)") },
+                    isError = classNameError != null,
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (classNameError != null) {
+                    Text(
+                        classNameError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.error
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -534,7 +552,7 @@ fun DatasetEditorOverlay(
                     Spacer(Modifier.width(8.dp))
                     Button(
                         onClick = { onConfirm(name.trim(), description.trim(), parsedClassNames) },
-                        enabled = name.isNotBlank() && parsedClassNames.isNotEmpty()
+                        enabled = name.isNotBlank() && classNameError == null
                     ) {
                         Text(confirmLabel)
                     }

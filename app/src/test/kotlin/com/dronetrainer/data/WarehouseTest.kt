@@ -176,6 +176,10 @@ class WarehouseTest {
         assertTrue(config.contains("nc: 2"))
         assertTrue(config.contains("  - 'drone'"))
         assertTrue(config.contains("  - 'airplane'"))
+        val darknetNames = File(project, "cfg/obj.names")
+        val darknetData = File(project, "cfg/obj.data")
+        assertEquals("drone\nairplane\n", darknetNames.readText())
+        assertTrue(darknetData.readText().contains("classes = 2"))
 
         warehouse.updateDataset(
             first.id,
@@ -186,6 +190,8 @@ class WarehouseTest {
         config = dataYaml.readText()
         assertTrue(config.contains("nc: 3"))
         assertTrue(config.contains("  - 'bird'"))
+        assertEquals("drone\nairplane\nbird\n", File(project, "cfg/obj.names").readText())
+        assertTrue(File(project, "cfg/obj.data").readText().contains("classes = 3"))
 
         val second = warehouse.createDataset("Drone only", classNames = listOf("drone"))
         warehouse.activate(second.id)

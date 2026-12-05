@@ -449,6 +449,17 @@ private fun TrainingCard(state: TrainerUiState, compact: Boolean, actions: Workb
             enabled = !state.busy,
             onSelect = actions.onSelectModel
         )
+        val preflightColor = when {
+            !state.preflightReady -> MaterialTheme.colorScheme.onSurfaceVariant
+            state.preflightPassed -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.error
+        }
+        Text(
+            text = state.preflightMessage,
+            style = MaterialTheme.typography.bodySmall,
+            color = preflightColor,
+            modifier = Modifier.fillMaxWidth()
+        )
         Button(
             onClick = actions.onTrain,
             enabled = !state.busy,
