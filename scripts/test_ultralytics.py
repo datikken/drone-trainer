@@ -7,7 +7,9 @@ Usage:
   .venv-ultralytics/bin/python scripts/test_ultralytics.py <model> --val
 """
 import argparse
+import glob
 import os
+import sys
 
 import cv2
 
@@ -27,10 +29,38 @@ MODELS = {
     "yolov12n", "yolov12s",
 }
 
+PRETRAINED_CHECKPOINTS = {
+    "yolov5n": "yolov5n.pt",
+    "yolov5s": "yolov5s.pt",
+    "yolov8n": "yolov8n.pt",
+    "yolov8s": "yolov8s.pt",
+    "yolov10n": "yolov10n.pt",
+    "yolov11n": "yolo11n.pt",
+    "yolov11s": "yolo11s.pt",
+    "yolov12n": "yolo12n.pt",
+    "yolov12s": "yolo12s.pt",
+}
 
-def find_best(model):
-    p = os.path.join(ROOT, "runs", model, "weights", "best.pt")
-    return p if os.path.exists(p) else None
+
+def find_weights(model):
+    trained = os.path.join(ROOT, "runs", model, "weights", "best.pt")
+    if os.path.isfile(trained) and os.path.getsize(trained) > 0:
+        return trained, "trained"
+
+    archived = glob.glob(
+        os.path.join(ROOT, "warehouse", "weights", model, "*", "*.pt")
+    )
+    archived = [path for path in archived if os.path.isfile(path) and os.path.getsize(path) > 0]
+    if archived:
+        return max(archived, key=os.path.getmtime), "archived"
+
+    checkpoint = PRETRAINED_CHECKPOINTS[model]
+    local_checkpoint = os.path.join(ROOT, checkpoint)
+    if os.path.isfile(local_checkpoint) and os.path.getsize(local_checkpoint) > 0:
+        return local_checkpoint, "pretrained"
+
+    # Ultralytics will download this checkpoint if it is not already cached.
+    return checkpoint, "pretrained"
 
 
 def main():
@@ -48,12 +78,10 @@ def main():
 
     from ultralytics import YOLO
 
-    best = find_best(args.model)
-    if not best:
-        print(f">> no trained model at runs/{args.model}/weights/best.pt — run training first.")
-        return 1
+    weights, source = find_weights(args.model)
+    print(f">> using {source} weights: {weights}")
 
-    model = YOLO(best)
+    model = YOLO(weights)
 
     if args.stream:
         print(f">> streaming camera {args.cam} with {args.model} (conf={args.conf}) — press 'q' in the window to quit")

@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.dronetrainer.data.MODELS
+import com.dronetrainer.data.ModelDef
 import com.dronetrainer.ui.PendingFilePick
 import java.io.File
 
@@ -20,6 +21,49 @@ data class PendingConfirm(
     val body: String,
     val confirmLabel: String,
     val action: () -> Unit
+)
+
+/** Single detected object bounding box summary. */
+data class DetectionBox(
+    val className: String,
+    val confidence: Float,
+    val box: List<Float> = emptyList()
+)
+
+fun parseDetectionLine(line: String): DetectionBox? {
+    if (!line.contains("detection:")) return null
+
+    val parts = line.substringAfter("detection:").trim()
+    val classId = Regex("class=(\\d+)").find(parts)?.groupValues?.get(1)?.toIntOrNull()
+        ?: return null
+    val confidence = Regex("conf=([0-9.]+)").find(parts)?.groupValues?.get(1)?.toFloatOrNull()
+        ?: return null
+    val box = Regex("box=\\[([^]]*)]").find(parts)?.groupValues?.get(1)
+        ?.split(',')
+        ?.mapNotNull { it.trim().toFloatOrNull() }
+        ?.takeIf { it.size == 4 }
+        ?: emptyList()
+
+    val className = if (classId == 0) "drone" else "object #$classId"
+    return DetectionBox(className, confidence, box)
+}
+
+/** Result of running detection on a test image. */
+data class TestResult(
+    val inputImage: File,
+    val outputFile: File,
+    val model: ModelDef,
+    val confidence: Float,
+    val detections: List<DetectionBox> = emptyList(),
+    val durationMs: Long = 0L,
+    val savedInWarehouse: Boolean = true
+)
+
+/** Active state for live image detection in progress. */
+data class TestingProcess(
+    val inputImage: File,
+    val model: ModelDef,
+    val startTime: Long = System.currentTimeMillis()
 )
 
 /**
@@ -48,10 +92,12 @@ class TrainerUiState(
     /** True when the dataset screen was opened from the warehouse library. */
     var datasetReturnToWarehouse by mutableStateOf(false)
 
-    /** Overlay stack, topmost first: file picker > confirm > annotation > has-drone? */
+    /** Overlay stack, topmost first: file picker > confirm > annotation > test process > test result */
     var confirm by mutableStateOf<PendingConfirm?>(null)
     var annotating by mutableStateOf<File?>(null)
     var filePicker by mutableStateOf<PendingFilePick?>(null)
+    var testingProcess by mutableStateOf<TestingProcess?>(null)
+    var testResult by mutableStateOf<TestResult?>(null)
 
     val log = mutableStateListOf<String>()
 
@@ -72,7 +118,7 @@ class TrainerUiState(
 
     /** Ctrl+D: switch between the workbench and the dataset manager. */
     fun toggleDataset(): Boolean {
-        if (confirm != null || annotating != null || filePicker != null) return false
+        if (confirm != null || annotating != null || filePicker != null || testingProcess != null || testResult != null) return false
         datasetReturnToWarehouse = false
         screen = if (screen == AppScreen.DATASET) AppScreen.WORKBENCH else AppScreen.DATASET
         return true
@@ -93,6 +139,14 @@ class TrainerUiState(
         }
         annotating != null -> {
             annotating = null
+            true
+        }
+        testingProcess != null -> {
+            testingProcess = null
+            true
+        }
+        testResult != null -> {
+            testResult = null
             true
         }
         screen == AppScreen.DATASET -> {

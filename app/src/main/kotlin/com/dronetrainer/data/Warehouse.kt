@@ -72,6 +72,7 @@ class Warehouse(
 ) {
     val datasetsDir: File = File(root, "datasets")
     val weightsDir: File = File(root, "weights")
+    val processedDir: File = File(root, "processed")
     private val trashDir: File = File(root, ".trash")
     private val stateFile: File = File(root, "state.properties")
     private val migrationFlag: File = File(root, ".migration-in-progress")
@@ -84,6 +85,7 @@ class Warehouse(
     fun ensureLayout() {
         datasetsDir.mkdirs()
         weightsDir.mkdirs()
+        processedDir.mkdirs()
         trashDir.mkdirs()
         mountDir.mkdirs()
     }
@@ -390,6 +392,52 @@ class Warehouse(
         val dir = artifact.dir ?: return
         if (dir.parentFile?.parentFile == weightsDir) {
             dir.deleteRecursively()
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Processed Images
+    // -----------------------------------------------------------------------
+
+    /**
+     * Stores a processed/annotated test image into `warehouse/processed/`.
+     * Automatically names the file with model ID and timestamp.
+     */
+    @Synchronized
+    fun saveProcessedImage(source: File, modelId: String = "detect", originalName: String = "image.jpg"): File {
+        if (!source.isFile || source.length() == 0L) {
+            throw WarehouseException("No processed image found at ${source.absolutePath}")
+        }
+        ensureLayout()
+        processedDir.mkdirs()
+        val stamp = timestamp()
+        val cleanStem = File(originalName).nameWithoutExtension
+            .replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+            .ifBlank { "test" }
+        val ext = source.extension.ifBlank { "jpg" }
+        var target = File(processedDir, "${modelId}_${stamp}_$cleanStem.$ext")
+        var suffix = 2
+        while (target.exists()) {
+            target = File(processedDir, "${modelId}_${stamp}_${cleanStem}_$suffix.$ext")
+            suffix++
+        }
+        source.copyTo(target, overwrite = true)
+        return target
+    }
+
+    /** Lists all processed/annotated test images stored in `warehouse/processed/`. */
+    fun listProcessedImages(): List<File> {
+        if (!processedDir.isDirectory) return emptyList()
+        return processedDir.listFiles { f -> f.isFile && f.extension.lowercase() in IMAGE_EXTS }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+    }
+
+    /** Deletes a processed image from `warehouse/processed/`. */
+    @Synchronized
+    fun deleteProcessedImage(file: File) {
+        if (file.isFile && file.parentFile?.canonicalPath == processedDir.canonicalPath) {
+            file.delete()
         }
     }
 

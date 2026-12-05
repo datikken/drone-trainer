@@ -45,6 +45,12 @@ echo ">> using weights: $WEIGHTS"
 OBJ_DATA="$ROOT/cfg/obj.data"
 MODE=""
 IMG=""
+OUT=""
+
+if [ "${3:-}" = "--out" ] && [ -n "${4:-}" ]; then
+  OUT="$(readlink -f "${4}")"
+fi
+
 if [ "$ACTION" = "--map" ]; then
   MODE="map"
 elif [ "$ACTION" = "--stream" ]; then
@@ -53,9 +59,9 @@ elif [ -n "$ACTION" ] && [ -f "$ACTION" ]; then
   MODE="test"
   IMG="$(readlink -f "$ACTION")"
 else
-  echo "Usage: $0 <model> <image>       # detect on one image"
-  echo "       $0 <model> --map         # mAP on valid set"
-  echo "       $0 <model> --stream      # realtime webcam"
+  echo "Usage: $0 <model> <image> [--out OUT] # detect on one image"
+  echo "       $0 <model> --map               # mAP on valid set"
+  echo "       $0 <model> --stream            # realtime webcam"
   exit 1
 fi
 
@@ -64,7 +70,13 @@ cd "$DARKNET_DIR"
 if [ "$MODE" = "map" ]; then
   exec "$DARKNET" detector valid "$OBJ_DATA" "$DRONE_CFG" "$WEIGHTS"
 elif [ "$MODE" = "test" ]; then
-  exec "$DARKNET" detector test "$OBJ_DATA" "$DRONE_CFG" "$WEIGHTS" "$IMG"
+  "$DARKNET" detector test "$OBJ_DATA" "$DRONE_CFG" "$WEIGHTS" "$IMG" -thresh "$THRESH"
+  if [ -f "$DARKNET_DIR/predictions.jpg" ]; then
+    OUT_DEST="${OUT:-$ROOT/runs/darknet-predict/predictions.jpg}"
+    mkdir -p "$(dirname "$OUT_DEST")"
+    cp "$DARKNET_DIR/predictions.jpg" "$OUT_DEST"
+    echo ">> annotated image saved to $OUT_DEST"
+  fi
 else
   # realtime webcam via the OpenCV helper (built by webcam_detect.sh)
   WEBDET="$DARKNET_DIR/webcam_detect"

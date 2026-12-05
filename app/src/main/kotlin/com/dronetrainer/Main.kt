@@ -60,6 +60,8 @@ import com.dronetrainer.ui.DatasetActions
 import com.dronetrainer.ui.DatasetEditorOverlay
 import com.dronetrainer.ui.DatasetScreen
 import com.dronetrainer.ui.DecisionOverlay
+import com.dronetrainer.ui.DetectionProcessOverlay
+import com.dronetrainer.ui.TestResultOverlay
 import com.dronetrainer.ui.DroneTrainerTheme
 import com.dronetrainer.ui.FilePickerMode
 import com.dronetrainer.ui.FilePickerOverlay
@@ -406,7 +408,9 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
         statusLabel: String,
         clearLog: Boolean,
         env: Map<String, String> = emptyMap(),
-        onSuccess: (() -> Unit)? = null
+        onLine: ((String) -> Unit)? = null,
+        onSuccess: (() -> Unit)? = null,
+        onFailure: (() -> Unit)? = null
     ) {
         if (state.busy) return
         state.busy = true
@@ -424,11 +428,15 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
                 builder.environment().putAll(env)
                 proc = builder.start()
                 runningProc = proc
-                proc.inputStream.bufferedReader().forEachLine { line -> appendLog(line) }
+                proc.inputStream.bufferedReader().forEachLine { line ->
+                    appendLog(line)
+                    onLine?.invoke(line)
+                }
                 val code = proc.waitFor()
                 if (state.stopping) {
                     appendLog(">>> stopped")
                     state.setStatus("Stopped", StatusTone.WARNING)
+                    onFailure?.invoke()
                 } else {
                     appendLog(">>> finished with exit code $code")
                     state.setStatus(
@@ -438,11 +446,14 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
                     if (code == 0) {
                         runCatching { onSuccess?.invoke() }
                             .onFailure { appendLog(">>> post-run step failed: ${it.message}") }
+                    } else {
+                        onFailure?.invoke()
                     }
                 }
             } catch (e: Exception) {
                 appendLog(">>> error: ${e.message}")
                 state.setStatus("Error: ${e.message ?: "process failed"}", StatusTone.ERROR)
+                onFailure?.invoke()
             } finally {
                 if (runningProc === proc) runningProc = null
                 state.stopping = false
@@ -489,22 +500,68 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
         }
     }
 
-    fun startTestImage(model: ModelDef, image: File, out: File?) {
-        val outArgs = if (model.backend == Backend.ULTRALYTICS && out != null) {
-            listOf("--out", out.absolutePath)
-        } else {
-            emptyList()
-        }
+    fun startTestImage(model: ModelDef, image: File) {
+        val tempOut = File(PROJECT_ROOT, "runs/test_predict_temp.jpg")
+        if (tempOut.exists()) tempOut.delete()
+
         val command = when (model.backend) {
             Backend.DARKNET ->
-                listOf("bash", "scripts/test.sh", model.id, image.absolutePath)
+                listOf("bash", "scripts/test.sh", model.id, image.absolutePath, "--out", tempOut.absolutePath)
             Backend.ULTRALYTICS ->
                 listOf(
                     ".venv-ultralytics/bin/python", "scripts/test_ultralytics.py",
-                    model.id, "--image", image.absolutePath, "--conf", state.conf.toString()
-                ) + outArgs
+                    model.id, "--image", image.absolutePath, "--conf", state.conf.toString(),
+                    "--out", tempOut.absolutePath
+                )
         }
-        launchProcess(command, "Testing ${model.id}…", clearLog = true)
+
+        val parsedDetections = mutableListOf<DetectionBox>()
+        val startTime = System.currentTimeMillis()
+        state.testingProcess = TestingProcess(image, model, startTime)
+
+        launchProcess(
+            command = command,
+            statusLabel = "Testing ${model.id}…",
+            clearLog = true,
+            onLine = { line ->
+                parseDetectionLine(line)?.let(parsedDetections::add)
+            },
+            onSuccess = {
+                val duration = System.currentTimeMillis() - startTime
+                val candidateOut = when {
+                    tempOut.isFile && tempOut.length() > 0L -> tempOut
+                    File(PROJECT_ROOT, "runs/darknet-predict/predictions.jpg").isFile -> File(PROJECT_ROOT, "runs/darknet-predict/predictions.jpg")
+                    File(PROJECT_ROOT, "runs/${model.id}-predict/${image.name}").isFile -> File(PROJECT_ROOT, "runs/${model.id}-predict/${image.name}")
+                    else -> null
+                }
+
+                if (candidateOut != null) {
+                    runCatching {
+                        WAREHOUSE.saveProcessedImage(candidateOut, model.id, image.name)
+                    }.onSuccess { warehouseFile ->
+                        state.testResult = TestResult(
+                            inputImage = image,
+                            outputFile = warehouseFile,
+                            model = model,
+                            confidence = state.conf,
+                            detections = parsedDetections.toList(),
+                            durationMs = duration,
+                            savedInWarehouse = true
+                        )
+                        appendLog(">>> stored processed image in warehouse: ${warehouseFile.absolutePath}")
+                        warehouseRefreshKey++
+                    }.onFailure { err ->
+                        appendLog(">>> failed to save processed image to warehouse: ${err.message}")
+                        state.setStatus("Processed image could not be stored", StatusTone.ERROR)
+                    }
+                } else {
+                    appendLog(">>> output prediction image was not produced by detector")
+                    state.setStatus("Detection output image was not produced", StatusTone.ERROR)
+                }
+                state.testingProcess = null
+            },
+            onFailure = { state.testingProcess = null }
+        )
     }
 
     fun runTestImage(model: ModelDef) {
@@ -515,22 +572,7 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
             confirmVerb = "Test"
         ) { picked ->
             val image = picked.firstOrNull() ?: return@pickFiles
-            if (model.backend == Backend.ULTRALYTICS) {
-                pickFiles(
-                    title = "Save prediction image",
-                    extensions = arrayOf("jpg", "jpeg", "png", "bmp"),
-                    multi = false,
-                    mode = FilePickerMode.SAVE,
-                    initialDirectory = image.parentFile,
-                    suggestedName = image.nameWithoutExtension + "_pred.jpg",
-                    confirmVerb = "Save"
-                ) { targets ->
-                    val out = targets.firstOrNull() ?: return@pickFiles
-                    startTestImage(model, image, out)
-                }
-            } else {
-                startTestImage(model, image, null)
-            }
+            startTestImage(model, image)
         }
     }
 
@@ -1018,6 +1060,55 @@ fun App(state: TrainerUiState, window: java.awt.Window) {
                             withContext(Dispatchers.Main) {
                                 warehouseMessage = "Save failed: ${error.message}"
                             }
+                        }
+                    }
+                }
+            )
+        }
+
+        state.testingProcess?.let { process ->
+            DetectionProcessOverlay(
+                process = process,
+                onStop = {
+                    stopProcess()
+                    state.testingProcess = null
+                }
+            )
+        }
+
+        state.testResult?.let { result ->
+            TestResultOverlay(
+                result = result,
+                onDismiss = { state.testResult = null },
+                onOpenFolder = {
+                    runCatching {
+                        val folder = result.outputFile.parentFile ?: WAREHOUSE.processedDir
+                        if (Desktop.isDesktopSupported()) {
+                            Desktop.getDesktop().open(folder)
+                        }
+                    }.onFailure { err ->
+                        appendLog(">>> failed to open folder: ${err.message}")
+                    }
+                },
+                onSaveAs = {
+                    pickFiles(
+                        title = "Save copy of processed image",
+                        extensions = arrayOf("jpg", "jpeg", "png", "bmp"),
+                        multi = false,
+                        mode = FilePickerMode.SAVE,
+                        initialDirectory = result.inputImage.parentFile,
+                        suggestedName = "${result.inputImage.nameWithoutExtension}_processed.${result.outputFile.extension.ifBlank { "jpg" }}",
+                        confirmVerb = "Save"
+                    ) { targetFiles ->
+                        val target = targetFiles.firstOrNull() ?: return@pickFiles
+                        runCatching {
+                            result.outputFile.copyTo(target, overwrite = true)
+                        }.onSuccess {
+                            appendLog(">>> copy saved to ${target.absolutePath}")
+                            state.setStatus("Saved copy to ${target.name}", StatusTone.SUCCESS)
+                        }.onFailure { err ->
+                            appendLog(">>> failed to save copy: ${err.message}")
+                            state.setStatus("Save failed: ${err.message}", StatusTone.ERROR)
                         }
                     }
                 }

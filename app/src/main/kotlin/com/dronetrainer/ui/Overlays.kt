@@ -26,13 +26,20 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -519,6 +526,318 @@ fun DatasetEditorOverlay(
                         enabled = name.isNotBlank()
                     ) {
                         Text(confirmLabel)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Detection process overlay (shows live progress during model execution)
+// ---------------------------------------------------------------------------
+
+@Composable
+fun DetectionProcessOverlay(
+    process: com.dronetrainer.TestingProcess,
+    onStop: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+
+    ModalOverlay(onDismiss = onStop) { blocker ->
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Surface(
+                modifier = blocker.widthIn(max = 520.dp).fillMaxWidth(0.9f),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = scheme.surface,
+                shadowElevation = 12.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Outlined.Search,
+                                contentDescription = null,
+                                tint = scheme.primary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    "Running Object Detection…",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    "${process.model.label} (${process.model.id})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(onClick = onStop) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Cancel")
+                        }
+                    }
+
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(4.dp),
+                        color = scheme.primary
+                    )
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        color = scheme.surfaceVariant.copy(alpha = 0.4f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant)
+                    ) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text(
+                                "Testing image:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = scheme.primary
+                            )
+                            Text(
+                                process.inputImage.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "File: ${process.inputImage.absolutePath}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = scheme.primary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Detecting bounding boxes & confidence scores...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(onClick = onStop) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Test result / detection output overlay
+// ---------------------------------------------------------------------------
+
+@Composable
+fun TestResultOverlay(
+    result: com.dronetrainer.TestResult,
+    onDismiss: () -> Unit,
+    onOpenFolder: () -> Unit,
+    onSaveAs: () -> Unit
+) {
+    val bitmap = rememberFileBitmap(result.outputFile)
+    val scheme = MaterialTheme.colorScheme
+    val detectionCount = result.detections.size
+
+    ModalOverlay(onDismiss = onDismiss) { blocker ->
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val previewMaxHeight = (maxHeight - 300.dp).coerceIn(200.dp, 520.dp)
+            Surface(
+                modifier = blocker.widthIn(max = 780.dp).fillMaxWidth(0.95f),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = scheme.surface,
+                shadowElevation = 12.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Detection Result", style = MaterialTheme.typography.titleLarge)
+                                Spacer(Modifier.width(10.dp))
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (detectionCount > 0) scheme.primaryContainer else scheme.surfaceVariant
+                                ) {
+                                    Text(
+                                        if (detectionCount == 1) "1 detection" else "$detectionCount detections",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (detectionCount > 0) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "${result.model.label} (${result.model.id}) · conf: ${"%.2f".format(result.confidence)}" +
+                                    if (result.durationMs > 0) " · ${result.durationMs} ms" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Close result")
+                        }
+                    }
+
+                    // Annotated Image Preview
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        color = scheme.surfaceVariant.copy(alpha = 0.5f)
+                    ) {
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = "Detections on ${result.outputFile.name}",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 180.dp, max = previewMaxHeight)
+                            )
+                        } else {
+                            Box(
+                                Modifier.fillMaxWidth().height(220.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Loading annotated image preview...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    // Bounding Box Detections summary if available
+                    if (result.detections.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            result.detections.take(4).forEach { box ->
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = scheme.surfaceVariant.copy(alpha = 0.6f),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant)
+                                ) {
+                                    Text(
+                                        "${box.className} (${"%.1f".format(box.confidence * 100)}%)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            if (result.detections.size > 4) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = scheme.surfaceVariant.copy(alpha = 0.4f)
+                                ) {
+                                    Text(
+                                        "+${result.detections.size - 4} more",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Warehouse status box
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.small,
+                        color = scheme.primaryContainer.copy(alpha = 0.35f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, scheme.primary.copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = scheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Stored in Warehouse processed folder:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = scheme.primary
+                                )
+                                Text(
+                                    result.outputFile.absolutePath,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Bottom Action Bar
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(onClick = onOpenFolder) {
+                            Icon(Icons.Outlined.Home, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open Warehouse Folder")
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(onClick = onSaveAs) {
+                                Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Save Copy…")
+                            }
+                            Button(onClick = onDismiss) {
+                                Text("Close")
+                            }
+                        }
                     }
                 }
             }
